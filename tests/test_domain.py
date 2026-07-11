@@ -1,8 +1,11 @@
+import unittest
 from datetime import UTC, datetime
 from decimal import Decimal
-import unittest
 
-from custom_components.mi_scale_google_health.core.domain import MeasurementValidationError, create_measurement
+from custom_components.mi_scale_google_health.core.domain import (
+    MeasurementValidationError,
+    create_measurement,
+)
 
 from .helpers import KEY, MEASURED_AT, measurement
 
@@ -16,7 +19,6 @@ class DomainTests(unittest.TestCase):
             weight="168.4301",
             weight_unit="lb",
             body_fat_pct="18.246",
-            impedance_ohms=None,
             fingerprint_key=KEY,
             observation_id="b" * 32,
             utc_offset_seconds=7200,
@@ -26,7 +28,7 @@ class DomainTests(unittest.TestCase):
         self.assertEqual(item.measured_at, datetime(2026, 7, 11, 9, 30, tzinfo=UTC))
         self.assertEqual(item.utc_offset_seconds, 7200)
         self.assertEqual(item.points()[0].utc_offset_seconds, 7200)
-        self.assertEqual(item.points()[0].payload()["physical_time"], "2026-07-11T09:30:00+00:00")
+        self.assertEqual(item.points()[0].measured_at, datetime(2026, 7, 11, 9, 30, tzinfo=UTC))
 
     def test_fingerprint_is_stable_within_broadcast_bucket(self) -> None:
         first = measurement()
@@ -43,7 +45,6 @@ class DomainTests(unittest.TestCase):
                 weight="76.4",
                 weight_unit="kg",
                 body_fat_pct="18.2",
-                impedance_ohms=None,
                 fingerprint_key=KEY,
             )
         with self.assertRaises(MeasurementValidationError):
@@ -54,7 +55,6 @@ class DomainTests(unittest.TestCase):
                 weight="76.4",
                 weight_unit="kg",
                 body_fat_pct="18.2",
-                impedance_ohms=None,
                 fingerprint_key=KEY,
                 utc_offset_seconds=64801,
             )
@@ -66,6 +66,5 @@ class DomainTests(unittest.TestCase):
                 weight="76.4",
                 weight_unit="kg",
                 body_fat_pct="99",
-                impedance_ohms=None,
                 fingerprint_key=KEY,
             )

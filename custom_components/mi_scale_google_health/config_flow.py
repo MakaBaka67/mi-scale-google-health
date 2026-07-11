@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.helpers import selector
-from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import config_entry_oauth2_flow, selector
 
 from .const import CONF_BODY_FAT_ENTITY_ID, CONF_WEIGHT_ENTITY_ID, DOMAIN
-
 
 _LOGGER = logging.getLogger(__name__)
 

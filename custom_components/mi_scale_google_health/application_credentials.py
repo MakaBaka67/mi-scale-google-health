@@ -7,8 +7,7 @@ from homeassistant.components.application_credentials import (
 )
 from homeassistant.core import HomeAssistant
 
-from .core.oauth import AUTHORIZATION_URL, TOKEN_URL, WRITE_SCOPE
-
+from .const import AUTHORIZATION_URL, OAUTH_SCOPES, TOKEN_URL
 
 AUTHORIZATION_SERVER = AuthorizationServer(
     authorize_url=AUTHORIZATION_URL,
@@ -17,15 +16,15 @@ AUTHORIZATION_SERVER = AuthorizationServer(
 
 
 class GoogleHealthAuthImplementation(AuthImplementation):
-    """Request the minimum Google Health write access through Home Assistant."""
+    """Request the minimum Google Health access needed for verified delivery."""
 
     @property
     def extra_authorize_data(self) -> dict[str, str]:
-        """Request offline, write-only access for the recurring server-side flow."""
+        """Request offline read/write access for the recurring server-side flow."""
         return {
             "access_type": "offline",
             "prompt": "consent",
-            "scope": WRITE_SCOPE,
+            "scope": OAUTH_SCOPES,
         }
 
 

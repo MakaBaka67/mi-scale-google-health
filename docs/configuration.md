@@ -2,37 +2,26 @@
 
 ## Prerequisites
 
-- Home Assistant with a working Xiaomi BLE and Bodymiscale setup, or equivalent
-  entities that provide stable weight and body-fat percentage.
-- A Google Cloud OAuth client configured through Home Assistant Application
-  Credentials. The integration asks only for the Google Health measurement
-  write scope.
-- An existing secure Home Assistant URL suitable for the OAuth redirect. Do not
-  open a new public port or disable TLS to configure this integration.
+- Home Assistant source sensors that provide fresh weight and body-fat
+  percentage for the same scale measurement.
+- A Google Cloud OAuth web client entered through Home Assistant Application
+  Credentials.
+- An existing secure Home Assistant URL suitable for Google's OAuth redirect.
+  Do not expose a new service or weaken TLS for this integration.
 
 ## Setup
 
-1. Add the integration in Settings > Devices & services.
-2. Enter the OAuth client credentials in Home Assistant's Application
-   Credentials dialog. They remain managed by Home Assistant and must never be
-   copied into YAML, Git, or logs.
-3. Complete Google's consent screen once.
-4. Select the weight entity and the body-fat entity that belong to the same
-   scale and person.
+1. Add **Mi Scale Google Health** in Settings > Devices & services.
+2. Enter the OAuth client ID and secret in the Application Credentials dialog.
+3. Complete Google consent for health-metrics read and write access.
+4. Select the weight and body-fat sensors from the same scale and person.
 
-The integration waits for a new body-fat value after a weight event. A
-measurement missing body fat is retained by the source integration but is not
-uploaded. A subsequent body-fat event older than the pending weight is not
-combined with it.
+The integration uploads only complete measurements. A body-fat value older than
+the pending weight, or later than 30 seconds, is not combined with it.
 
-## Delivery Behavior
+## Reauthorization
 
-- Measurements are queued durably before network delivery.
-- Duplicate fingerprints inside the same 30-second window are intentionally
-  suppressed for a one-person setup.
-- Two distinct complete measurements more than 30 seconds apart are delivered
-  independently.
-- Temporary network and rate-limit failures use exponential backoff. OAuth
-  failures trigger Home Assistant reauthentication instead of retrying forever.
-- The original capture instant and UTC offset are sent to Google Health, so
-  summer and winter time are represented correctly.
+v0.2.0 verifies writes through the Google Health read scope. Existing v0.1.x
+entries must complete Home Assistant reauthorization once after upgrading.
+Queued measurements remain local while authorization is renewed and are
+resumed automatically after successful reauthorization.

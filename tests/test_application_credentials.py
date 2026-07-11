@@ -1,5 +1,6 @@
 import unittest
 
+from homeassistant.components.application_credentials import ClientCredential
 from homeassistant.core import HomeAssistant
 
 from custom_components.mi_scale_google_health.application_credentials import (
@@ -7,12 +8,11 @@ from custom_components.mi_scale_google_health.application_credentials import (
     async_get_auth_implementation,
     async_get_authorization_server,
 )
-from custom_components.mi_scale_google_health.core.oauth import (
+from custom_components.mi_scale_google_health.const import (
     AUTHORIZATION_URL,
+    OAUTH_SCOPES,
     TOKEN_URL,
-    WRITE_SCOPE,
 )
-from homeassistant.components.application_credentials import ClientCredential
 
 
 class ApplicationCredentialsTests(unittest.IsolatedAsyncioTestCase):
@@ -22,7 +22,7 @@ class ApplicationCredentialsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.authorize_url, AUTHORIZATION_URL)
         self.assertEqual(server.token_url, TOKEN_URL)
 
-    async def test_requests_offline_write_only_access(self) -> None:
+    async def test_requests_offline_read_write_access(self) -> None:
         hass = HomeAssistant("/tmp/mi-scale-google-sync-test")
         implementation = await async_get_auth_implementation(
             hass,
@@ -35,6 +35,6 @@ class ApplicationCredentialsTests(unittest.IsolatedAsyncioTestCase):
             {
                 "access_type": "offline",
                 "prompt": "consent",
-                "scope": WRITE_SCOPE,
+                "scope": OAUTH_SCOPES,
             },
         )

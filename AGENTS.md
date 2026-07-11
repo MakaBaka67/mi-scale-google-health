@@ -14,8 +14,8 @@ Health Connect, and manual synchronization.
 - Fixtures must contain synthetic values and non-routable example URLs only.
 - Do not disable TLS, certificate validation, OAuth state validation, or
   redirect validation.
-- Do not add listeners, webhooks, MQTT topics, or public services without a
-  documented threat-model review.
+- Do not add inbound listeners or public services without a documented
+  threat-model review.
 - Keep runtime logs redacted by default. Do not log measurement values,
   timestamps, entity IDs, tokens, headers, or request/response bodies.
 
@@ -28,8 +28,8 @@ Health Connect, and manual synchronization.
 - Preserve the original measurement instant and its UTC offset.
 - Maintain persisted deduplication, queue recovery, idempotent delivery, and
   retry behavior when changing the delivery pipeline.
-- Update public documentation and an ADR for any material architecture or
-  security decision.
+- Update public documentation for any material architecture or security
+  decision.
 
 ## Before a Change Is Complete
 

@@ -3,23 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from functools import partial
-import logging
-import random
 from typing import Any, Protocol
 
 from .delivery import DeliveryFailure, DeliveryResult, _backoff_seconds, _is_retryable
 from .domain import DeliveryPoint
 from .queue import PersistentQueue, QueuedPoint
 
-
 _LOGGER = logging.getLogger(__name__)
 
 
 class AsyncPointTransport(Protocol):
-    async def async_send(self, point: DeliveryPoint) -> None: ...
+    async def async_create(self, point: DeliveryPoint) -> None: ...
+
+    async def async_verify(self, point: DeliveryPoint) -> None: ...
 
 
 AsyncExecutor = Callable[..., Awaitable[Any]]
@@ -79,9 +80,21 @@ class AsyncDeliveryWorker:
 
     async def _async_deliver_one(self, queued: QueuedPoint, now: datetime) -> tuple[str, int]:
         try:
-            _LOGGER.debug("Sending queued metric=%s attempt=%d", queued.point.metric, queued.attempts + 1)
-            await self._transport.async_send(queued.point)
+            _LOGGER.debug(
+                "Sending queued metric=%s attempt=%d",
+                queued.point.metric,
+                queued.attempts + 1,
+            )
+            if queued.state == "verification_pending":
+                await self._transport.async_verify(queued.point)
+            else:
+                await self._transport.async_create(queued.point)
+                await self._transport.async_verify(queued.point)
         except DeliveryFailure as failure:
+            if failure.category == "oauth_reauthorization_required":
+                await self._executor(self._queue.mark_reauth_pending, queued.point.point_id)
+                _LOGGER.debug("Queued metric=%s awaits OAuth reauthorization", queued.point.metric)
+                return "terminal", 1
             if _is_retryable(failure):
                 attempts = queued.attempts + 1
                 delay = _backoff_seconds(
@@ -98,6 +111,10 @@ class AsyncDeliveryWorker:
                         attempts=attempts,
                         next_attempt_at=now + timedelta(seconds=delay),
                         error_category=failure.category,
+                        verification_pending=(
+                            queued.state == "verification_pending"
+                            or failure.category == "verification_not_ready"
+                        ),
                     )
                 )
                 _LOGGER.debug(
@@ -108,15 +125,13 @@ class AsyncDeliveryWorker:
                     delay,
                 )
                 return "retry", 0
-            await self._executor(
-                self._queue.mark_terminal, queued.point.point_id, failure.category
-            )
+            await self._executor(self._queue.mark_terminal, queued.point.point_id, failure.category)
             _LOGGER.debug(
                 "Queued metric=%s marked terminal: category=%s",
                 queued.point.metric,
                 failure.category,
             )
             return "terminal", int(failure.category == "oauth_reauthorization_required")
-        await self._executor(self._queue.mark_sent, queued.point.point_id)
+        await self._executor(self._queue.mark_sent, queued.point.point_id, now)
         _LOGGER.debug("Queued metric=%s marked sent", queued.point.metric)
         return "sent", 0

@@ -2,24 +2,25 @@
 
 ## HACS Custom Repository
 
-1. In Home Assistant, open HACS.
-2. Open the integrations section and choose the three-dot menu.
-3. Choose **Custom repositories**.
-4. Add `https://github.com/olmedocr/mi-scale-google-health` with category
-   **Integration**.
-5. Search for **Mi Scale Google Health**, install the latest release, and
-   restart Home Assistant when HACS requests it.
-6. Add **Mi Scale Google Health** from Settings > Devices & services.
+1. In Home Assistant, open HACS > Integrations.
+2. Open the three-dot menu and choose **Custom repositories**.
+3. Add `https://github.com/olmedocr/mi-scale-google-health` as an
+   **Integration** repository.
+4. Install **Mi Scale Google Health** release `v0.2.0` or newer.
+5. Restart Home Assistant when HACS requests it.
+6. Configure or reauthorize the integration in Settings > Devices & services.
 
-HACS custom-repository installation does not grant this integration access to
-your Google account. OAuth authorization occurs later, inside Home Assistant.
+## Migration from Local v0.1.x
 
-## Removal and Rollback
+Create a Home Assistant backup first. Do not remove the existing config entry:
+it contains the selected sensors and Home Assistant-managed OAuth data.
 
-Before upgrading or removing the integration, create a Home Assistant backup.
-To stop delivery, disable or remove the integration's config entry first. This
-does not delete Home Assistant history or existing Google Health data.
+1. Rename the local component directory as a rollback copy.
+2. Install the HACS release without restarting between those two actions.
+3. Restart Home Assistant and complete reauthorization to grant the read scope.
+4. Perform one normal weighing and confirm both verified points in Google
+   Health.
+5. Remove the rollback copy only after that end-to-end test succeeds.
 
-To roll back, install a prior HACS release, restart Home Assistant, and inspect
-the redacted integration logs. Do not delete the integration storage unless you
-intend to discard unsent queue items.
+The queue schema migrates in place. Unsent v0.1.x values are preserved;
+already-sent v0.1.x values are compacted to short-lived HMAC fingerprints.

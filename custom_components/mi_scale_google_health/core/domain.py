@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 
 class MeasurementValidationError(ValueError):
@@ -25,10 +25,9 @@ class CanonicalMeasurement:
     utc_offset_seconds: int
     weight_kg: Decimal
     body_fat_pct: Decimal
-    impedance_ohms: Decimal | None
     fingerprint: str
 
-    def points(self) -> tuple["DeliveryPoint", "DeliveryPoint"]:
+    def points(self) -> tuple[DeliveryPoint, DeliveryPoint]:
         """Return stable point identifiers so retries remain idempotent."""
         return (
             DeliveryPoint(
@@ -61,15 +60,6 @@ class DeliveryPoint:
     value: Decimal
     utc_offset_seconds: int = 0
 
-    def payload(self) -> dict[str, str]:
-        """Build the minimal data a Google Health adapter will serialize later."""
-        return {
-            "id": self.point_id,
-            "metric": self.metric,
-            "physical_time": self.measured_at.isoformat(),
-            "value": format(self.value, "f"),
-        }
-
 
 def create_measurement(
     *,
@@ -79,7 +69,6 @@ def create_measurement(
     weight: Decimal | float | int | str,
     weight_unit: str,
     body_fat_pct: Decimal | float | int | str,
-    impedance_ohms: Decimal | float | int | str | None,
     fingerprint_key: bytes,
     observation_id: str | None = None,
     utc_offset_seconds: int = 0,
@@ -101,16 +90,8 @@ def create_measurement(
 
     weight_kg = _normalise_weight(weight, weight_unit)
     fat = _decimal(body_fat_pct, "body_fat_pct").quantize(Decimal("0.01"), ROUND_HALF_UP)
-    impedance = None
-    if impedance_ohms is not None:
-        impedance = _decimal(impedance_ohms, "impedance_ohms").quantize(
-            Decimal("0.1"), ROUND_HALF_UP
-        )
-
     _validate_range(weight_kg, Decimal("20"), Decimal("350"), "weight_kg")
     _validate_range(fat, Decimal("2"), Decimal("75"), "body_fat_pct")
-    if impedance is not None:
-        _validate_range(impedance, Decimal("100"), Decimal("2000"), "impedance_ohms")
 
     bucket = int(measured_at.timestamp()) // 30
     canonical = "|".join(
@@ -118,7 +99,6 @@ def create_measurement(
             source_id.strip(),
             str(bucket),
             format(weight_kg, "f"),
-            "" if impedance is None else format(impedance, "f"),
         )
     )
     fingerprint = hmac.new(fingerprint_key, canonical.encode(), hashlib.sha256).hexdigest()
@@ -131,7 +111,6 @@ def create_measurement(
         utc_offset_seconds=utc_offset_seconds,
         weight_kg=weight_kg,
         body_fat_pct=fat,
-        impedance_ohms=impedance,
         fingerprint=fingerprint,
     )
 

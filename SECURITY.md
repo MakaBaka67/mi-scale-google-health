@@ -9,7 +9,7 @@ Security fixes are made against the latest released version.
 Do not open a public issue for a suspected credential exposure, OAuth bypass,
 data disclosure, or delivery-integrity defect. Use GitHub's private security
 advisory mechanism for this repository. If that is unavailable, contact the
-repository owner privately through the GitHub profile listed in `CODEOWNERS`.
+repository owner privately through the repository's GitHub profile.
 
 Include the affected version, a minimal synthetic reproduction, expected and
 actual behavior, and any mitigations already applied. Do not include tokens,
@@ -17,8 +17,8 @@ OAuth callbacks, Home Assistant backups, entity names, or health data.
 
 ## Operational Security
 
-- Create a dedicated Google OAuth client and grant only the measurement-write
-  scope requested by the integration.
+- Create a dedicated Google OAuth client and grant only the measurement
+  read/write scopes requested by the integration.
 - Store client credentials only in Home Assistant Application Credentials.
 - Protect Home Assistant backups and rotate OAuth credentials after suspected
   disclosure.

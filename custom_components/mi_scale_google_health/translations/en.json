@@ -1,0 +1,26 @@
+{
+  "title": "Mi Scale Google Health",
+  "config": {
+    "step": {
+      "sources": {
+        "title": "Select scale measurements",
+        "description": "Choose the weight and body-fat sensors produced by the same scale measurement.",
+        "data": {
+          "weight_entity_id": "Weight sensor",
+          "body_fat_entity_id": "Body-fat sensor"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Google Health",
+        "description": "Google Health access must be reauthorized before queued measurements can be verified and delivered."
+      }
+    },
+    "abort": {
+      "already_configured": "These scale sensors are already configured.",
+      "reauth_successful": "Google Health access has been reauthorized."
+    }
+  },
+  "application_credentials": {
+    "description": "Create a Google OAuth web client for Google Health, add Home Assistant's redirect URI in Google Cloud, then enter the client ID and secret here."
+  }
+}

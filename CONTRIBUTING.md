@@ -21,8 +21,8 @@ Home Assistant or its dependency graph as a package dependency of this project.
   necessary.
 - Do not use real OAuth material, Home Assistant exports, or health data in
   tests, issues, pull requests, or logs.
-- Update `CHANGELOG.md`, the relevant documentation, and an ADR when changing
-  OAuth, persistence, timestamps, deduplication, or delivery semantics.
+- Update `CHANGELOG.md` and the relevant documentation when changing OAuth,
+  persistence, timestamps, deduplication, or delivery semantics.
 
 ## Pull Requests
 

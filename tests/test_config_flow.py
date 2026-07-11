@@ -1,12 +1,12 @@
 import unittest
 
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.config_entry_oauth2_flow import (
     AbstractOAuth2Implementation,
     async_get_implementations,
     async_register_implementation,
 )
-from homeassistant.core import HomeAssistant
 
 from custom_components.mi_scale_google_health.config_flow import MiScaleGoogleHealthConfigFlow
 from custom_components.mi_scale_google_health.const import DOMAIN
@@ -68,4 +68,7 @@ class ConfigFlowTests(unittest.IsolatedAsyncioTestCase):
         sources_form = await flow.async_step_creation()
         self.assertEqual(sources_form["type"], FlowResultType.FORM)
         self.assertEqual(sources_form["step_id"], "sources")
-        self.assertEqual(implementation.resolved_data, {"state": {"flow_id": "synthetic-flow"}, "code": "synthetic-code"})
+        self.assertEqual(
+            implementation.resolved_data,
+            {"state": {"flow_id": "synthetic-flow"}, "code": "synthetic-code"},
+        )

@@ -13,12 +13,11 @@ development environment compatible with `hacs.json`; Home Assistant is not a
 project dependency. This avoids shipping or resolving Home Assistant's separate
 dependency graph when users install the integration through HACS.
 
-The latest reviewed Home Assistant environment fixed `PyJWT 2.12.1`, for which
-the vulnerability database reported advisories with `2.13.0` as the fix. That
-version is pinned by Home Assistant upstream, including its then-current patch
-release. It is an upstream development-environment finding, not a dependency
-installed by this integration. Do not suppress it: re-run the audit when Home
-Assistant updates its pin, then restore full-suite CI if the audit is clean.
+The latest reviewed Home Assistant development environment pins `PyJWT 2.12.1`.
+The vulnerability database reports advisories with `2.13.0` as the fix. This is
+an upstream development-environment finding, not a dependency installed by this
+integration. Do not suppress it; re-run the audit when Home Assistant updates
+its pin.
 
 `scripts/verify_dependencies.py` rejects every runtime, component, and optional
 dependency. Any change requires a documented license and vulnerability review.

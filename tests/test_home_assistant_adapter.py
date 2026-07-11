@@ -1,11 +1,11 @@
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 import os
-from types import MappingProxyType
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import MappingProxyType
 
-from homeassistant.config_entries import ConfigEntry, SOURCE_USER
+from homeassistant.config_entries import SOURCE_USER, ConfigEntry
 from homeassistant.core import HomeAssistant, State
 
 from custom_components.mi_scale_google_health import (
@@ -54,7 +54,11 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queues_weight_only_after_a_fresh_body_fat_state(self) -> None:
         with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
-            self.hass.states.async_set("sensor.scale_body_fat", "18.1", {"unit_of_measurement": "%"})
+            self.hass.states.async_set(
+                "sensor.scale_body_fat",
+                "18.1",
+                {"unit_of_measurement": "%"},
+            )
             await self.hass.async_block_till_done()
 
             self.hass.states.async_set("sensor.scale_weight", "76.4", {"unit_of_measurement": "kg"})
@@ -65,7 +69,11 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
             runtime = self.hass.data[DOMAIN][self.entry.entry_id]
             self.assertEqual(runtime.bridge._queue.due(datetime.now(UTC)), [])
 
-            self.hass.states.async_set("sensor.scale_body_fat", "18.2", {"unit_of_measurement": "%"})
+            self.hass.states.async_set(
+                "sensor.scale_body_fat",
+                "18.2",
+                {"unit_of_measurement": "%"},
+            )
             await self.hass.async_block_till_done()
 
         queued = runtime.bridge._queue.due(datetime.now(UTC))
@@ -79,7 +87,9 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("18.2", output)
         self.assertNotIn("76.4", output)
 
-        key_path = Path(self.hass.config.path(".storage", f"{STORAGE_PREFIX}{self.entry.entry_id}.key"))
+        key_path = Path(
+            self.hass.config.path(".storage", f"{STORAGE_PREFIX}{self.entry.entry_id}.key")
+        )
         self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
 
     async def test_drops_body_fat_after_the_pending_weight_window(self) -> None:

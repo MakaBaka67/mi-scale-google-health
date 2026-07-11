@@ -1,0 +1,26 @@
+{
+  "title": "Mi Scale Google Health",
+  "config": {
+    "step": {
+      "sources": {
+        "title": "Selecciona las mediciones de la báscula",
+        "description": "Elige los sensores de peso y grasa corporal producidos por la misma medición de la báscula.",
+        "data": {
+          "weight_entity_id": "Sensor de peso",
+          "body_fat_entity_id": "Sensor de grasa corporal"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Vuelve a autorizar Google Health",
+        "description": "El acceso a Google Health debe autorizarse de nuevo antes de verificar y entregar las mediciones en cola."
+      }
+    },
+    "abort": {
+      "already_configured": "Estos sensores de báscula ya están configurados.",
+      "reauth_successful": "El acceso a Google Health se ha autorizado de nuevo."
+    }
+  },
+  "application_credentials": {
+    "description": "Crea un cliente OAuth web de Google Health, añade la URI de redirección de Home Assistant en Google Cloud e introduce aquí el ID y el secreto de cliente."
+  }
+}

@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
-
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ROOT / "custom_components"
@@ -42,6 +41,17 @@ def main() -> None:
             fail(f"manifest {key} must be a GitHub HTTPS URL")
     if not (ROOT / "hacs.json").is_file():
         fail("hacs.json is required")
+    brand_icon = components[0] / "brand" / "icon.png"
+    if not brand_icon.is_file():
+        fail("custom integrations require brand/icon.png")
+    for language in ("en", "es"):
+        translation = components[0] / "translations" / f"{language}.json"
+        if not translation.is_file():
+            fail(f"custom integrations require translations/{language}.json")
+        try:
+            json.loads(translation.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            fail(f"invalid translations/{language}.json: {error.msg}")
     print(f"HACS layout valid for {manifest['domain']} {manifest['version']}")
 
 

@@ -7,14 +7,10 @@ import types
 import unittest
 from pathlib import Path
 
-
 CORE_MODULES = (
     "tests.test_async_delivery",
-    "tests.test_delivery",
     "tests.test_domain",
     "tests.test_google_health",
-    "tests.test_oauth",
-    "tests.test_oauth_store",
     "tests.test_queue",
 )
 

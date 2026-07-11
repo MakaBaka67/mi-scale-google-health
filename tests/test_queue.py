@@ -1,9 +1,9 @@
-from datetime import timedelta
 import os
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from custom_components.mi_scale_google_health.core.queue import PersistentQueue
 
@@ -11,30 +11,34 @@ from .helpers import MEASURED_AT, measurement
 
 
 class QueueTests(unittest.TestCase):
-    def test_queue_persists_per_metric_state_across_reopen(self) -> None:
+    def test_purges_verified_values_and_keeps_a_90_second_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "data" / "queue.sqlite3"
             queue = PersistentQueue(path)
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             self.assertEqual(os.stat(path.parent).st_mode & 0o777, 0o700)
-            self.assertFalse(path.with_name(f"{path.name}-wal").exists())
-            item = measurement(utc_offset_seconds=7200)
+            now = datetime.now(UTC)
+            item = measurement(measured_at=now, utc_offset_seconds=7200)
             self.assertTrue(queue.enqueue(item))
-            self.assertFalse(queue.enqueue(measurement(observation_id="b" * 32)))
 
             weight, body_fat = item.points()
-            queue.mark_sent(weight.point_id)
-            reopened = PersistentQueue(path)
+            queue.mark_sent(weight.point_id, now)
+            self.assertEqual(queue.state_for(weight.point_id), ("sent", 0, None))
+            queue.mark_sent(body_fat.point_id, now)
 
-            self.assertEqual(reopened.state_for(weight.point_id), ("sent", 0, None))
-            self.assertEqual(reopened.state_for(body_fat.point_id), ("pending", 0, None))
-            due = reopened.due(MEASURED_AT + timedelta(seconds=1))
-            self.assertEqual([queued.point.point_id for queued in due], [body_fat.point_id])
-            self.assertEqual(due[0].point.utc_offset_seconds, 7200)
+            self.assertEqual(queue.due(now), [])
+            with self.assertRaises(KeyError):
+                queue.state_for(weight.point_id)
+            self.assertFalse(queue.enqueue(measurement(observation_id="b" * 32, measured_at=now)))
 
-    def test_migrates_an_existing_queue_schema_without_offset(self) -> None:
+            queue.purge_expired(now + timedelta(seconds=91))
+            self.assertTrue(queue.enqueue(measurement(observation_id="c" * 32, measured_at=now)))
+
+    def test_migrates_v015_queue_and_compacts_completed_values(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "legacy.sqlite3"
+            item = measurement()
+            weight, body_fat = item.points()
             with sqlite3.connect(path) as connection:
                 connection.executescript(
                     """
@@ -51,17 +55,61 @@ class QueueTests(unittest.TestCase):
                     CREATE TABLE delivery_points (
                         point_id TEXT PRIMARY KEY,
                         observation_id TEXT NOT NULL,
-                        metric TEXT NOT NULL,
-                        state TEXT NOT NULL,
+                        metric TEXT NOT NULL CHECK(metric IN ('weight', 'body-fat')),
+                        state TEXT NOT NULL CHECK(state IN (
+                            'pending', 'retry_wait', 'sent', 'failed_terminal'
+                        )),
                         attempts INTEGER NOT NULL,
                         next_attempt_at TEXT NOT NULL,
                         last_error TEXT
                     );
+                    CREATE INDEX delivery_points_due ON delivery_points(state, next_attempt_at);
                     """
                 )
+                connection.execute(
+                    """
+                    INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.observation_id,
+                        item.source_id,
+                        item.fingerprint,
+                        item.measured_at.isoformat(),
+                        item.received_at.isoformat(),
+                        str(item.weight_kg),
+                        str(item.body_fat_pct),
+                        None,
+                    ),
+                )
+                for point in (weight, body_fat):
+                    connection.execute(
+                        "INSERT INTO delivery_points VALUES (?, ?, ?, 'sent', 0, ?, NULL)",
+                        (
+                            point.point_id,
+                            item.observation_id,
+                            point.metric,
+                            item.received_at.isoformat(),
+                        ),
+                    )
 
-            PersistentQueue(path)
-
+            queue = PersistentQueue(path)
+            self.assertFalse(queue.enqueue(measurement(observation_id="b" * 32)))
             with sqlite3.connect(path) as connection:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(observations)")}
+                count = connection.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
             self.assertIn("utc_offset_seconds", columns)
+            self.assertEqual(count, 0)
+
+    def test_reauth_pending_is_not_due_until_resumed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            queue = PersistentQueue(Path(temp_dir) / "queue.sqlite3")
+            item = measurement()
+            weight, _ = item.points()
+            queue.enqueue(item)
+            queue.mark_reauth_pending(weight.point_id)
+
+            due_point_ids = [queued.point.point_id for queued in queue.due(MEASURED_AT)]
+            self.assertNotIn(weight.point_id, due_point_ids)
+            self.assertEqual(queue.resume_reauth_pending(MEASURED_AT), 1)
+            due_point_ids = [queued.point.point_id for queued in queue.due(MEASURED_AT)]
+            self.assertIn(weight.point_id, due_point_ids)

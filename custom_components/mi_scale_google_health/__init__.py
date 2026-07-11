@@ -2,27 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from asyncio import Lock
 import logging
 import os
-from pathlib import Path
 import secrets
-from typing import Awaitable
+from asyncio import Lock
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers.event import async_track_state_change_event
-from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.config_entry_oauth2_flow import (
     ImplementationUnavailableError,
     OAuth2Session,
     async_get_config_entry_implementation,
 )
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_BODY_FAT_ENTITY_ID, CONF_WEIGHT_ENTITY_ID, DOMAIN, STORAGE_PREFIX
@@ -30,7 +28,6 @@ from .core.async_delivery import AsyncDeliveryWorker
 from .core.domain import MeasurementValidationError, create_measurement
 from .core.queue import PersistentQueue
 from .home_assistant_oauth import HomeAssistantGoogleHealthTransport
-
 
 _LOGGER = logging.getLogger(__name__)
 _PAIRING_WINDOW = timedelta(seconds=30)
@@ -133,7 +130,6 @@ class MeasurementBridge:
                 weight=pending.value,
                 weight_unit=pending.unit,
                 body_fat_pct=body_fat.state,
-                impedance_ohms=None,
                 fingerprint_key=self._fingerprint_key,
                 utc_offset_seconds=_utc_offset_seconds(
                     pending.measured_at, self._hass.config.time_zone
@@ -167,6 +163,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
     key_path = storage_dir / f"{STORAGE_PREFIX}{entry.entry_id}.key"
     fingerprint_key = await hass.async_add_executor_job(_load_or_create_key, key_path)
     queue = await hass.async_add_executor_job(PersistentQueue, queue_path)
+    await hass.async_add_executor_job(queue.resume_reauth_pending, datetime.now(UTC))
     delivery_worker = await _async_create_delivery_worker(hass, entry, queue)
     delivery_lock = Lock()
 
@@ -204,6 +201,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
     ]
     _LOGGER.debug("Registered weight and body-fat state listeners")
     if delivery_worker is not None:
+
         @callback
         def _delivery_timer(_now: datetime) -> None:
             _LOGGER.debug("Periodic delivery timer fired")

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 
 def main() -> None:
@@ -20,9 +20,7 @@ def main() -> None:
     )
     if manifest.get("requirements"):
         raise SystemExit("Custom-component requirements require a license and vulnerability review")
-    print(
-        "Dependency review: no runtime, optional, or component dependencies declared."
-    )
+    print("Dependency review: no runtime, optional, or component dependencies declared.")
 
 
 if __name__ == "__main__":

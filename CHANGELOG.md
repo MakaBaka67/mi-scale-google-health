@@ -2,6 +2,16 @@
 
 All notable changes are documented here.
 
+## 0.2.0 - 2026-07-11
+
+- Add local HACS brand asset and translated configuration and credential flows.
+- Verify every Google Health point by readback before marking it delivered.
+- Preserve OAuth-blocked work for automatic delivery after reauthorization.
+- Purge verified measurement values and retain only a 90-second HMAC
+  fingerprint for deduplication.
+- Remove unused local OAuth, raw-token HTTP transport, obsolete packaging, and
+  environment-variable paths.
+
 ## 0.1.5 - 2026-07-11
 
 - Preserve the Home Assistant UTC offset at the measurement instant for Google
