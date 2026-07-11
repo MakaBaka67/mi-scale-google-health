@@ -1,0 +1,13 @@
+{
+  "domain": "mi_scale_google_health",
+  "name": "Mi Scale Google Health",
+  "codeowners": ["@olmedocr"],
+  "config_flow": true,
+  "dependencies": ["application_credentials"],
+  "documentation": "https://github.com/olmedocr/mi-scale-google-health#readme",
+  "integration_type": "service",
+  "issue_tracker": "https://github.com/olmedocr/mi-scale-google-health/issues",
+  "iot_class": "cloud_push",
+  "requirements": [],
+  "version": "0.1.5"
+}
