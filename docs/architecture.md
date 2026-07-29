@@ -24,10 +24,13 @@ sends only weight and body-fat percentage to Google Health.
 4. It creates deterministic weight and body-fat points through the Google
    Health collection endpoint.
 5. It reads each named point back and compares its ID, metric value, physical
-   timestamp, and UTC offset before marking the point delivered.
+   timestamp, and UTC offset before marking the point delivered. If a completed
+   create operation is followed by a forbidden (`403`) readback, that completed
+   operation is used as the delivery confirmation.
 6. A `409`, pending operation, or temporary `404` during verification remains
-   retryable. OAuth failures move work to `reauth_pending`; successful
-   reauthorization resumes it automatically.
+   retryable and never uses the completed-operation fallback. OAuth failures
+   move work to `reauth_pending`; successful reauthorization resumes it
+   automatically.
 
 ## Storage and Deduplication
 

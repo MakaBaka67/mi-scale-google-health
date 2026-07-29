@@ -73,7 +73,7 @@ class HomeAssistantOAuthTransportTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([create, verify])
         transport = HomeAssistantGoogleHealthTransport(session)
 
-        await transport.async_create(point)
+        self.assertTrue(await transport.async_create(point))
         await transport.async_verify(point)
 
         self.assertEqual([call[0] for call in session.calls], ["POST", "GET"])
@@ -100,7 +100,7 @@ class HomeAssistantOAuthTransportTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession([create, verify])
         transport = HomeAssistantGoogleHealthTransport(session)
 
-        await transport.async_create(point)
+        self.assertFalse(await transport.async_create(point))
         await transport.async_verify(point)
 
         self.assertEqual([call[0] for call in session.calls], ["POST", "GET"])
@@ -153,3 +153,14 @@ class HomeAssistantOAuthTransportTests(unittest.IsolatedAsyncioTestCase):
                 FakeSession([FakeResponse(status=401)])
             ).async_verify(_point())
         self.assertEqual(raised.exception.category, "oauth_reauthorization_required")
+
+    async def test_403_readback_is_reported_without_exposing_measurement_data(self) -> None:
+        point = _point()
+        response = FakeResponse(status=403)
+        session = FakeSession([response])
+
+        with self.assertRaises(DeliveryFailure) as raised:
+            await HomeAssistantGoogleHealthTransport(session).async_verify(point)
+
+        self.assertEqual(raised.exception.category, "verification_forbidden")
+        self.assertTrue(response.released)

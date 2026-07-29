@@ -21,7 +21,10 @@ the pending weight, or later than 30 seconds, is not combined with it.
 
 ## Reauthorization
 
-v0.2.0 verifies writes through the Google Health read scope. Existing v0.1.x
+The integration requests the Google Health read scope to verify writes by
+readback. When Google confirms a create operation but denies that readback with
+`HTTP 403`, the completed operation is accepted as the delivery confirmation;
+reauthorization is not started solely for that response. Existing v0.1.x
 entries must complete Home Assistant reauthorization once after upgrading.
 Queued measurements remain local while authorization is renewed and are
 resumed automatically after successful reauthorization.

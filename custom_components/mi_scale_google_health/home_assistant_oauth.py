@@ -32,8 +32,8 @@ class HomeAssistantGoogleHealthTransport:
     def __init__(self, session: HomeAssistantOAuthSession) -> None:
         self._session = session
 
-    async def async_create(self, point: DeliveryPoint) -> None:
-        """Create the deterministic point and require a parseable operation response."""
+    async def async_create(self, point: DeliveryPoint) -> bool:
+        """Create the point and report whether Google completed its operation."""
         try:
             await self._async_ensure_token(point)
             _LOGGER.debug("Google Health request started for metric=%s", point.metric)
@@ -48,7 +48,7 @@ class HomeAssistantGoogleHealthTransport:
             _LOGGER.debug("Google Health request completed with HTTP status=%d", status)
             if status == 409:
                 _LOGGER.debug("Google Health point conflict requires read verification")
-                return
+                return False
             if status >= 400:
                 retry_after = _retry_after(response.headers.get("Retry-After"))
                 category = "oauth_reauthorization_required" if status == 401 else f"http_{status}"
@@ -64,6 +64,7 @@ class HomeAssistantGoogleHealthTransport:
                 _LOGGER.debug("Google Health create operation remains pending")
                 raise DeliveryFailure("verification_not_ready")
             _LOGGER.debug("Google Health create operation accepted for metric=%s", point.metric)
+            return True
         finally:
             response.release()
 
@@ -80,6 +81,8 @@ class HomeAssistantGoogleHealthTransport:
             _LOGGER.debug("Google Health verification completed with HTTP status=%d", status)
             if status == 404:
                 raise DeliveryFailure("verification_not_ready")
+            if status == 403:
+                raise DeliveryFailure("verification_forbidden", status_code=status)
             if status >= 400:
                 retry_after = _retry_after(response.headers.get("Retry-After"))
                 category = "oauth_reauthorization_required" if status == 401 else f"http_{status}"

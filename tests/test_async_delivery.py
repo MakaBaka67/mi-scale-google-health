@@ -13,16 +13,17 @@ class FakeAsyncTransport:
     def __init__(
         self,
         *,
-        create_outcomes: list[DeliveryFailure | None],
+        create_outcomes: list[DeliveryFailure | bool],
         verify_outcomes: list[DeliveryFailure | None],
     ) -> None:
         self._create_outcomes = create_outcomes
         self._verify_outcomes = verify_outcomes
 
-    async def async_create(self, _point: object) -> None:
+    async def async_create(self, _point: object) -> bool:
         outcome = self._create_outcomes.pop(0)
-        if outcome is not None:
+        if isinstance(outcome, DeliveryFailure):
             raise outcome
+        return outcome
 
     async def async_verify(self, _point: object) -> None:
         outcome = self._verify_outcomes.pop(0)
@@ -39,7 +40,7 @@ class AsyncDeliveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             worker = AsyncDeliveryWorker(
                 queue,
                 FakeAsyncTransport(
-                    create_outcomes=[DeliveryFailure("server_error", status_code=503), None],
+                    create_outcomes=[DeliveryFailure("server_error", status_code=503), True],
                     verify_outcomes=[None],
                 ),
                 jitter=lambda: 0.5,
@@ -66,7 +67,7 @@ class AsyncDeliveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             worker = AsyncDeliveryWorker(
                 queue,
                 FakeAsyncTransport(
-                    create_outcomes=[None, None],
+                    create_outcomes=[True, True],
                     verify_outcomes=[DeliveryFailure("verification_not_ready"), None],
                 ),
                 jitter=lambda: 0.5,
@@ -90,8 +91,8 @@ class AsyncDeliveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             transport = FakeAsyncTransport(
                 create_outcomes=[
                     DeliveryFailure("oauth_reauthorization_required", status_code=401),
-                    None,
-                    None,
+                    True,
+                    True,
                 ],
                 verify_outcomes=[None, None],
             )
@@ -109,3 +110,26 @@ class AsyncDeliveryWorkerTests(unittest.IsolatedAsyncioTestCase):
             await worker.async_process_due(MEASURED_AT)
             with self.assertRaises(KeyError):
                 queue.state_for(reauth_point.point_id)
+
+    async def test_completed_create_accepts_forbidden_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            queue = PersistentQueue(Path(temp_dir) / "queue.sqlite3")
+            item = measurement()
+            queue.enqueue(item)
+            worker = AsyncDeliveryWorker(
+                queue,
+                FakeAsyncTransport(
+                    create_outcomes=[True, True],
+                    verify_outcomes=[
+                        DeliveryFailure("verification_forbidden", status_code=403),
+                        DeliveryFailure("verification_forbidden", status_code=403),
+                    ],
+                ),
+            )
+
+            result = await worker.async_process_due(MEASURED_AT)
+
+            self.assertEqual((result.sent, result.retried, result.terminal), (2, 0, 0))
+            for point in item.points():
+                with self.assertRaises(KeyError):
+                    queue.state_for(point.point_id)

@@ -5,7 +5,9 @@ to Google Health without requiring a phone during normal operation.
 
 The integration consumes configured weight and body-fat sensors from the same
 scale measurement, persists incomplete cloud work locally, and verifies each
-Google Health point by reading it back before marking it delivered.
+Google Health point by reading it back before marking it delivered. If Google
+confirms the create operation but forbids that readback, the completed operation
+is used as the delivery confirmation.
 
 ## Behavior
 
@@ -13,7 +15,7 @@ Google Health point by reading it back before marking it delivered.
 Scale BLE broadcast
   -> Home Assistant source sensors
   -> Mi Scale Google Health durable queue
-  -> Google Health create and read verification
+  -> Google Health create and read verification (or completed operation fallback)
 ```
 
 - No phone, mobile app, Health Connect, manual command, or sync button is used
@@ -23,7 +25,7 @@ Scale BLE broadcast
 - A complete measurement is deduplicated for 90 seconds using a local HMAC
   fingerprint. Two complete measurements outside that window are independent.
 - Values remain only while cloud delivery is pending. Once both points are
-  verified, values are purged and only the short-lived fingerprint remains.
+  confirmed, values are purged and only the short-lived fingerprint remains.
 - Google OAuth uses health-metrics read and write scopes so the integration can
   verify the point it created. Existing v0.1.x entries require reauthorization.
 

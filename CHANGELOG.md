@@ -2,6 +2,14 @@
 
 All notable changes are documented here.
 
+## 0.2.1 - 2026-07-29
+
+- Treat a completed Google Health create operation as authoritative when the
+  subsequent readback is forbidden (`HTTP 403`). This prevents a successful
+  write from being incorrectly recorded as a terminal delivery failure.
+- Keep readback verification mandatory for conflicts and incomplete create
+  operations, which lack a completed create confirmation.
+
 ## 0.2.0 - 2026-07-11
 
 - Add local HACS brand asset and translated configuration and credential flows.

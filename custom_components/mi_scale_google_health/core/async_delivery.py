@@ -18,7 +18,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class AsyncPointTransport(Protocol):
-    async def async_create(self, point: DeliveryPoint) -> None: ...
+    async def async_create(self, point: DeliveryPoint) -> bool: ...
 
     async def async_verify(self, point: DeliveryPoint) -> None: ...
 
@@ -79,6 +79,7 @@ class AsyncDeliveryWorker:
         return result
 
     async def _async_deliver_one(self, queued: QueuedPoint, now: datetime) -> tuple[str, int]:
+        create_confirmed = False
         try:
             _LOGGER.debug(
                 "Sending queued metric=%s attempt=%d",
@@ -88,9 +89,16 @@ class AsyncDeliveryWorker:
             if queued.state == "verification_pending":
                 await self._transport.async_verify(queued.point)
             else:
-                await self._transport.async_create(queued.point)
+                create_confirmed = await self._transport.async_create(queued.point)
                 await self._transport.async_verify(queued.point)
         except DeliveryFailure as failure:
+            if create_confirmed and failure.category == "verification_forbidden":
+                await self._executor(self._queue.mark_sent, queued.point.point_id, now)
+                _LOGGER.debug(
+                    "Queued metric=%s accepted after a completed create operation; readback is forbidden",
+                    queued.point.metric,
+                )
+                return "sent", 0
             if failure.category == "oauth_reauthorization_required":
                 await self._executor(self._queue.mark_reauth_pending, queued.point.point_id)
                 _LOGGER.debug("Queued metric=%s awaits OAuth reauthorization", queued.point.metric)
