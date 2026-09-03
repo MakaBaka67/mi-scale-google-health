@@ -127,9 +127,18 @@ class AsyncDeliveryWorkerTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
 
-            result = await worker.async_process_due(MEASURED_AT)
+            with self.assertLogs(
+                "custom_components.mi_scale_google_health.core.async_delivery", level="DEBUG"
+            ) as logs:
+                result = await worker.async_process_due(MEASURED_AT)
 
             self.assertEqual((result.sent, result.retried, result.terminal), (2, 0, 0))
             for point in item.points():
                 with self.assertRaises(KeyError):
                     queue.state_for(point.point_id)
+            output = "\n".join(logs.output)
+            self.assertIn("create_confirmed=True", output)
+            self.assertIn("verification_forbidden", output)
+            self.assertIn("queue_action=mark_sent", output)
+            self.assertIn("value=Decimal('76.400')", output)
+            self.assertNotIn(item.observation_id, output)

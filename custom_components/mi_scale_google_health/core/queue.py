@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 from collections.abc import Iterator
@@ -12,6 +13,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from .domain import CanonicalMeasurement, DeliveryPoint
+
+_LOGGER = logging.getLogger(__name__)
 
 DEDUPLICATION_RETENTION = timedelta(seconds=90)
 _DUE_STATES = ("pending", "retry_wait", "verification_pending")
@@ -47,11 +50,14 @@ class PersistentQueue:
     def enqueue(self, measurement: CanonicalMeasurement) -> bool:
         """Store a measurement before delivery; false means it is within the dedup window."""
         now = datetime.now(UTC)
+        points = measurement.points()
+        _LOGGER.debug("Queue enqueue started: points=%d", len(points))
         with self._connection() as connection:
             self._purge_expired(connection, now)
             if connection.execute(
                 "SELECT 1 FROM dedup_fingerprints WHERE fingerprint = ?", (measurement.fingerprint,)
             ).fetchone():
+                _LOGGER.debug("Queue enqueue skipped: reason=deduplicated")
                 return False
             try:
                 connection.execute(
@@ -73,9 +79,10 @@ class PersistentQueue:
                     ),
                 )
             except sqlite3.IntegrityError:
+                _LOGGER.debug("Queue enqueue skipped: reason=integrity_conflict")
                 return False
 
-            for point in measurement.points():
+            for point in points:
                 connection.execute(
                     """
                     INSERT INTO delivery_points (
@@ -90,6 +97,7 @@ class PersistentQueue:
                         _encode_time(measurement.received_at),
                     ),
                 )
+        _LOGGER.debug("Queue enqueue completed: accepted=true points=%d", len(points))
         return True
 
     def due(self, now: datetime) -> list[QueuedPoint]:
@@ -109,18 +117,30 @@ class PersistentQueue:
                 """,
                 (*_DUE_STATES, _encode_time(now)),
             ).fetchall()
-        return [_queued_point_from_row(row) for row in rows]
+        queued = [_queued_point_from_row(row) for row in rows]
+        state_counts: dict[str, int] = {}
+        for item in queued:
+            state_counts[item.state] = state_counts.get(item.state, 0) + 1
+        _LOGGER.debug(
+            "Queue due query returned: points=%d states=%s",
+            len(queued),
+            ",".join(f"{state}={count}" for state, count in sorted(state_counts.items()))
+            or "none",
+        )
+        return queued
 
     def mark_sent(self, point_id: str, now: datetime) -> None:
         """Mark one verified point and purge values after both points are verified."""
         now = _normalise_time(now)
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT observation_id FROM delivery_points WHERE point_id = ?", (point_id,)
+                "SELECT observation_id, metric FROM delivery_points WHERE point_id = ?", (point_id,)
             ).fetchone()
             if row is None:
+                _LOGGER.debug("Queue mark_sent ignored: point_present=false")
                 return
             observation_id = str(row[0])
+            metric = str(row[1])
             connection.execute(
                 "UPDATE delivery_points SET state = 'sent', last_error = NULL WHERE point_id = ?",
                 (point_id,),
@@ -129,12 +149,23 @@ class PersistentQueue:
                 "SELECT COUNT(*) FROM delivery_points WHERE observation_id = ? AND state != 'sent'",
                 (observation_id,),
             ).fetchone()
-            if remaining is None or int(remaining[0]) != 0:
+            remaining_count = None if remaining is None else int(remaining[0])
+            if remaining_count is None or remaining_count != 0:
+                _LOGGER.debug(
+                    "Queue mark_sent completed: metric=%s remaining_points=%s "
+                    "values_purged=false",
+                    metric,
+                    remaining_count,
+                )
                 return
             fingerprint_row = connection.execute(
                 "SELECT fingerprint FROM observations WHERE observation_id = ?", (observation_id,)
             ).fetchone()
             if fingerprint_row is None:
+                _LOGGER.debug(
+                    "Queue mark_sent stopped before purge: metric=%s reason=observation_missing",
+                    metric,
+                )
                 return
             connection.execute(
                 """
@@ -148,6 +179,10 @@ class PersistentQueue:
                 "DELETE FROM observations WHERE observation_id = ?",
                 (observation_id,),
             )
+            _LOGGER.debug(
+                "Queue mark_sent completed: metric=%s remaining_points=0 values_purged=true",
+                metric,
+            )
 
     def schedule_retry(
         self,
@@ -160,7 +195,7 @@ class PersistentQueue:
     ) -> None:
         state = "verification_pending" if verification_pending else "retry_wait"
         with self._connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE delivery_points
                 SET state = ?, attempts = ?, next_attempt_at = ?, last_error = ?
@@ -168,10 +203,17 @@ class PersistentQueue:
                 """,
                 (state, attempts, _encode_time(next_attempt_at), error_category, point_id),
             )
+        _LOGGER.debug(
+            "Queue retry state updated: state=%s attempts=%d category=%s point_present=%s",
+            state,
+            attempts,
+            error_category,
+            cursor.rowcount > 0,
+        )
 
     def mark_reauth_pending(self, point_id: str) -> None:
         with self._connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE delivery_points
                 SET state = 'reauth_pending', last_error = 'oauth_reauthorization_required'
@@ -179,6 +221,10 @@ class PersistentQueue:
                 """,
                 (point_id,),
             )
+        _LOGGER.debug(
+            "Queue reauthentication state updated: state=reauth_pending point_present=%s",
+            cursor.rowcount > 0,
+        )
 
     def resume_reauth_pending(self, now: datetime) -> int:
         """Resume preserved values after Home Assistant refreshes the OAuth grant."""
@@ -191,12 +237,13 @@ class PersistentQueue:
                 """,
                 (_encode_time(now),),
             )
+        _LOGGER.debug("Queue reauthentication states resumed: points=%d", cursor.rowcount)
         return cursor.rowcount
 
     def mark_terminal(self, point_id: str, error_category: str) -> None:
         """Retain unverified values for explicit operator recovery; never delete silently."""
         with self._connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE delivery_points
                 SET state = 'failed_terminal', last_error = ?
@@ -204,6 +251,11 @@ class PersistentQueue:
                 """,
                 (error_category, point_id),
             )
+        _LOGGER.debug(
+            "Queue terminal state updated: category=%s point_present=%s",
+            error_category,
+            cursor.rowcount > 0,
+        )
 
     def state_for(self, point_id: str) -> tuple[str, int, str | None]:
         with self._connection() as connection:

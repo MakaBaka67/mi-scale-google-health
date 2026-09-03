@@ -11,6 +11,23 @@ from .helpers import MEASURED_AT, measurement
 
 
 class QueueTests(unittest.TestCase):
+    def test_debug_logs_are_redacted(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            queue = PersistentQueue(Path(temp_dir) / "queue.sqlite3")
+            item = measurement()
+
+            with self.assertLogs(
+                "custom_components.mi_scale_google_health.core.queue", level="DEBUG"
+            ) as logs:
+                self.assertTrue(queue.enqueue(item))
+                queue.due(MEASURED_AT)
+
+            output = "\n".join(logs.output)
+            self.assertIn("Queue enqueue completed: accepted=true points=2", output)
+            self.assertNotIn("76.4", output)
+            self.assertNotIn("18.2", output)
+            self.assertNotIn(item.observation_id, output)
+
     def test_purges_verified_values_and_keeps_a_90_second_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "data" / "queue.sqlite3"

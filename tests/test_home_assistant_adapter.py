@@ -83,14 +83,46 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
         output = "\n".join(logs.output)
         self.assertIn("Body-fat state ignored because no weight is pending", output)
         self.assertIn("Measurement was accepted by the persistent queue", output)
-        self.assertNotIn("18.1", output)
-        self.assertNotIn("18.2", output)
-        self.assertNotIn("76.4", output)
+        self.assertIn("entity_id=sensor.scale_body_fat", output)
+        self.assertIn("state='18.1'", output)
+        self.assertIn("state='18.2'", output)
+        self.assertIn("entity_id=sensor.scale_weight", output)
+        self.assertIn("state='76.4'", output)
+        self.assertIn("event_time=", output)
+        self.assertIn("Canonical measurement created: weight_kg=Decimal('76.400')", output)
+        self.assertIn("body_fat_pct=Decimal('18.20')", output)
 
         key_path = Path(
             self.hass.config.path(".storage", f"{STORAGE_PREFIX}{self.entry.entry_id}.key")
         )
         self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
+
+    async def test_logs_when_weight_has_only_a_stale_body_fat_snapshot(self) -> None:
+        with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
+            self.hass.states.async_set(
+                "sensor.scale_body_fat",
+                "18.1",
+                {"unit_of_measurement": "%"},
+            )
+            await self.hass.async_block_till_done()
+
+            self.hass.states.async_set(
+                "sensor.scale_weight",
+                "76.4",
+                {"unit_of_measurement": "kg"},
+            )
+            await self.hass.async_block_till_done()
+
+        output = "\n".join(logs.output)
+        self.assertIn("Weight event received", output)
+        self.assertIn("value_kind=numeric", output)
+        self.assertIn("freshness=before_pending_weight", output)
+        self.assertIn("reason=body_fat_predates_weight", output)
+        self.assertIn("entity_id=sensor.scale_body_fat", output)
+        self.assertIn("state='18.1'", output)
+        self.assertIn("entity_id=sensor.scale_weight", output)
+        self.assertIn("state='76.4'", output)
+        self.assertIn("event_time=", output)
 
     async def test_drops_body_fat_after_the_pending_weight_window(self) -> None:
         runtime = self.hass.data[DOMAIN][self.entry.entry_id]

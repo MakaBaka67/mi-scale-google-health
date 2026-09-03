@@ -9,6 +9,7 @@ from asyncio import Lock
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
@@ -25,7 +26,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_BODY_FAT_ENTITY_ID, CONF_WEIGHT_ENTITY_ID, DOMAIN, STORAGE_PREFIX
 from .core.async_delivery import AsyncDeliveryWorker
-from .core.domain import MeasurementValidationError, create_measurement
+from .core.domain import CanonicalMeasurement, MeasurementValidationError, create_measurement
 from .core.queue import PersistentQueue
 from .home_assistant_oauth import HomeAssistantGoogleHealthTransport
 
@@ -70,57 +71,144 @@ class MeasurementBridge:
     def body_fat_entity_id(self) -> str:
         return self._entry.data[CONF_BODY_FAT_ENTITY_ID]
 
+    def log_source_snapshot(self, *, reason: str) -> None:
+        """Log source-state metadata, with values only during explicit debug logging."""
+        weight = self._hass.states.get(self.weight_entity_id)
+        body_fat = self._hass.states.get(self.body_fat_entity_id)
+        freshness = _body_fat_freshness(body_fat, self._pending_weight)
+        pending_freshness = _pending_weight_freshness(self._pending_weight)
+        _LOGGER.debug(
+            "Source state snapshot: reason=%s weight=%s body_fat=%s "
+            "body_fat_freshness=%s pending_weight=%s pending_weight_freshness=%s",
+            reason,
+            _state_debug_summary(weight),
+            _state_debug_summary(body_fat),
+            freshness,
+            self._pending_weight is not None,
+            pending_freshness,
+        )
+
     async def async_handle_weight_event(self, event: Event) -> None:
+        old_state: State | None = event.data.get("old_state")
         new_state: State | None = event.data.get("new_state")
+        _LOGGER.debug(
+            "Weight event received: old_state=%s new_state=%s event_time_relation=%s%s",
+            _state_debug_summary(old_state),
+            _state_debug_summary(new_state),
+            _event_time_relation(event, new_state),
+            _event_debug_suffix(event),
+        )
         if not _is_numeric_state(new_state):
-            _LOGGER.debug("Weight listener ignored a missing or non-numeric state")
+            _LOGGER.debug(
+                "Weight event ignored: reason=missing_or_unavailable new_state=%s",
+                _state_value_kind(new_state),
+            )
             return
         assert new_state is not None
         unit = str(new_state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, "kg")).lower()
+        replaced_pending = self._pending_weight is not None
         self._pending_weight = PendingWeight(
             value=new_state.state,
             unit=unit,
             measured_at=new_state.last_updated,
             received_at=event.time_fired,
         )
-        _LOGGER.debug("Weight listener stored a pending measurement")
+        _LOGGER.debug(
+            "Weight listener stored a pending measurement: state_kind=%s unit_kind=%s "
+            "replaced_previous_pending=%s",
+            _state_value_kind(new_state),
+            _unit_kind(new_state),
+            replaced_pending,
+        )
         body_fat = self._hass.states.get(self.body_fat_entity_id)
+        freshness = _body_fat_freshness(body_fat, self._pending_weight)
+        _LOGGER.debug(
+            "Weight/body-fat correlation candidate: body_fat=%s freshness=%s "
+            "delta_seconds=%s",
+            _state_debug_summary(body_fat),
+            freshness,
+            _body_fat_delta_seconds(body_fat, self._pending_weight),
+        )
         if body_fat is None:
-            _LOGGER.debug("Weight listener found no current body-fat state")
+            _LOGGER.debug("Weight listener kept pending weight: reason=body_fat_missing")
         elif body_fat.last_updated >= new_state.last_updated:
-            _LOGGER.debug("Weight listener found a body-fat state fresh enough to correlate")
-            await self.async_handle_body_fat_state(body_fat)
+            _LOGGER.debug(
+                "Weight listener found a body-fat state at or after the pending weight: "
+                "freshness=%s",
+                freshness,
+            )
+            await self.async_handle_body_fat_state(body_fat, source="weight_snapshot")
         else:
-            _LOGGER.debug("Weight listener found a body-fat state older than pending weight")
+            _LOGGER.debug(
+                "Weight listener kept pending weight: reason=body_fat_predates_weight"
+            )
 
     async def async_handle_body_fat_event(self, event: Event) -> None:
+        old_state: State | None = event.data.get("old_state")
         new_state: State | None = event.data.get("new_state")
+        _LOGGER.debug(
+            "Body-fat event received: old_state=%s new_state=%s event_time_relation=%s%s",
+            _state_debug_summary(old_state),
+            _state_debug_summary(new_state),
+            _event_time_relation(event, new_state),
+            _event_debug_suffix(event),
+        )
         if new_state is None:
-            _LOGGER.debug("Body-fat listener ignored a missing state")
+            _LOGGER.debug("Body-fat event ignored: reason=missing_new_state")
             return
-        _LOGGER.debug("Body-fat listener received a state change")
-        await self.async_handle_body_fat_state(new_state)
+        await self.async_handle_body_fat_state(new_state, source="event")
 
-    async def async_handle_body_fat_state(self, body_fat: State) -> None:
+    async def async_handle_body_fat_state(self, body_fat: State, *, source: str = "event") -> None:
         pending = self._pending_weight
+        freshness = _body_fat_freshness(body_fat, pending)
+        pending_freshness = _pending_weight_freshness(pending)
+        _LOGGER.debug(
+            "Body-fat candidate evaluated: source=%s pending_weight=%s "
+            "pending_weight_freshness=%s body_fat=%s freshness=%s delta_seconds=%s",
+            source,
+            pending is not None,
+            pending_freshness,
+            _state_debug_summary(body_fat),
+            freshness,
+            _body_fat_delta_seconds(body_fat, pending),
+        )
         if pending is None:
-            _LOGGER.debug("Body-fat state ignored because no weight is pending")
+            _LOGGER.debug(
+                "Body-fat state ignored because no weight is pending: reason=no_pending_weight"
+            )
             return
         if body_fat.last_updated < pending.measured_at:
-            _LOGGER.debug("Body-fat state ignored because it predates pending weight")
+            _LOGGER.debug(
+                "Body-fat state ignored because it predates pending weight: "
+                "reason=predates_pending_weight"
+            )
             return
         if body_fat.last_updated - pending.measured_at > _PAIRING_WINDOW:
-            _LOGGER.debug("Body-fat state ignored because pending weight expired")
+            _LOGGER.debug(
+                "Body-fat state ignored because pending weight expired: "
+                "reason=pending_weight_expired"
+            )
             self._pending_weight = None
             return
         if not _is_numeric_state(body_fat):
-            _LOGGER.debug("Body-fat state ignored because it is missing or non-numeric")
+            _LOGGER.debug(
+                "Body-fat state ignored: reason=missing_or_unavailable value_kind=%s",
+                _state_value_kind(body_fat),
+            )
             return
         unit = str(body_fat.attributes.get(ATTR_UNIT_OF_MEASUREMENT, "%"))
         if unit not in ("", "%"):
-            _LOGGER.warning("Rejected a body-fat state with an unsupported unit")
+            _LOGGER.warning(
+                "Rejected a body-fat state: reason=unsupported_unit unit_kind=%s",
+                _unit_kind(body_fat),
+            )
             self._pending_weight = None
             return
+        _LOGGER.debug(
+            "Body-fat state completed the pending source correlation: "
+            "source=%s correlation=accepted",
+            source,
+        )
         self._pending_weight = None
         try:
             measurement = create_measurement(
@@ -135,17 +223,43 @@ class MeasurementBridge:
                     pending.measured_at, self._hass.config.time_zone
                 ),
             )
-        except MeasurementValidationError:
-            _LOGGER.warning("Rejected an invalid scale measurement")
+        except MeasurementValidationError as error:
+            _LOGGER.warning(
+                "Rejected an invalid scale measurement: category=%s",
+                _validation_category(error),
+            )
             return
-        accepted = await self._hass.async_add_executor_job(self._queue.enqueue, measurement)
+        _LOGGER.debug(
+            "Canonical measurement created: %s",
+            _measurement_debug_summary(measurement),
+        )
+        try:
+            accepted = await self._hass.async_add_executor_job(self._queue.enqueue, measurement)
+        except Exception as error:
+            _LOGGER.debug(
+                "Measurement queue enqueue failed: error_type=%s",
+                type(error).__name__,
+            )
+            raise
         if not accepted:
-            _LOGGER.debug("Measurement was deduplicated by the persistent queue")
+            _LOGGER.debug(
+                "Measurement queue decision: accepted=false reason=deduplicated points=2"
+            )
             return
-        _LOGGER.debug("Measurement was accepted by the persistent queue as two delivery points")
+        _LOGGER.debug(
+            "Measurement was accepted by the persistent queue as two delivery points: "
+            "accepted=true points=2"
+        )
         if self._delivery_trigger is not None:
-            _LOGGER.debug("Triggering immediate delivery after queue acceptance")
-            await self._delivery_trigger()
+            _LOGGER.debug("Triggering immediate delivery: reason=queue_acceptance")
+            try:
+                await self._delivery_trigger()
+            except Exception as error:
+                _LOGGER.debug(
+                    "Immediate delivery trigger failed: error_type=%s",
+                    type(error).__name__,
+                )
+                raise
 
 
 @dataclass(slots=True)
@@ -161,31 +275,62 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
     storage_dir = Path(hass.config.path(".storage"))
     queue_path = storage_dir / f"{STORAGE_PREFIX}{entry.entry_id}.sqlite3"
     key_path = storage_dir / f"{STORAGE_PREFIX}{entry.entry_id}.key"
-    fingerprint_key = await hass.async_add_executor_job(_load_or_create_key, key_path)
-    queue = await hass.async_add_executor_job(PersistentQueue, queue_path)
-    await hass.async_add_executor_job(queue.resume_reauth_pending, datetime.now(UTC))
-    delivery_worker = await _async_create_delivery_worker(hass, entry, queue)
+    try:
+        fingerprint_key = await hass.async_add_executor_job(_load_or_create_key, key_path)
+        _LOGGER.debug("Local fingerprint key initialized: ready=true")
+        queue = await hass.async_add_executor_job(PersistentQueue, queue_path)
+        resumed = await hass.async_add_executor_job(queue.resume_reauth_pending, datetime.now(UTC))
+        _LOGGER.debug("Persistent queue initialized: reauth_points_resumed=%d", resumed)
+    except Exception as error:
+        _LOGGER.debug(
+            "Local storage initialization failed: error_type=%s",
+            type(error).__name__,
+        )
+        raise
+    try:
+        delivery_worker = await _async_create_delivery_worker(hass, entry, queue)
+    except Exception as error:
+        _LOGGER.debug(
+            "Delivery worker initialization failed: error_type=%s",
+            type(error).__name__,
+        )
+        raise
     delivery_lock = Lock()
 
-    async def _async_run_delivery() -> None:
+    async def _async_run_delivery(trigger: str) -> None:
         if delivery_worker is None:
-            _LOGGER.debug("Delivery cycle skipped because OAuth delivery is unavailable")
+            _LOGGER.debug(
+                "Delivery cycle skipped: reason=oauth_delivery_unavailable trigger=%s",
+                trigger,
+            )
             return
         async with delivery_lock:
-            _LOGGER.debug("Delivery cycle started")
+            _LOGGER.debug("Delivery cycle started: trigger=%s", trigger)
             result = await delivery_worker.async_process_due(datetime.now(UTC))
             _LOGGER.debug(
-                "Delivery cycle completed: sent=%d retried=%d terminal=%d reauth_required=%d",
+                "Delivery cycle completed: sent=%d retried=%d terminal=%d reauth_required=%d "
+                "trigger=%s",
                 result.sent,
                 result.retried,
                 result.terminal,
                 result.reauth_required,
+                trigger,
             )
             if result.reauth_required:
                 _LOGGER.debug("Requesting Home Assistant OAuth reauthentication")
                 entry.async_start_reauth_if_available(hass)
 
-    bridge = MeasurementBridge(hass, entry, queue, fingerprint_key, _async_run_delivery)
+    async def _async_run_delivery_after_acceptance() -> None:
+        await _async_run_delivery("queue_acceptance")
+
+    bridge = MeasurementBridge(
+        hass,
+        entry,
+        queue,
+        fingerprint_key,
+        _async_run_delivery_after_acceptance,
+    )
+    bridge.log_source_snapshot(reason="setup")
 
     @callback
     def _weight_listener(event: Event) -> None:
@@ -199,16 +344,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
         async_track_state_change_event(hass, bridge.weight_entity_id, _weight_listener),
         async_track_state_change_event(hass, bridge.body_fat_entity_id, _body_fat_listener),
     ]
-    _LOGGER.debug("Registered weight and body-fat state listeners")
+    _LOGGER.debug(
+        "Registered weight and body-fat state listeners: weight_entity_id=%s "
+        "body_fat_entity_id=%s delivery_worker_available=%s",
+        bridge.weight_entity_id,
+        bridge.body_fat_entity_id,
+        delivery_worker is not None,
+    )
     if delivery_worker is not None:
 
         @callback
         def _delivery_timer(_now: datetime) -> None:
             _LOGGER.debug("Periodic delivery timer fired")
-            hass.async_create_task(_async_run_delivery())
+            bridge.log_source_snapshot(reason="periodic_delivery")
+            hass.async_create_task(_async_run_delivery("timer"))
 
         unsubscribers.append(async_track_time_interval(hass, _delivery_timer, timedelta(minutes=1)))
-        hass.async_create_task(_async_run_delivery())
+        hass.async_create_task(_async_run_delivery("startup"))
 
     runtime = RuntimeData(
         bridge=bridge,
@@ -223,6 +375,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
 async def async_unload_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfigEntry) -> bool:
     """Unload listeners without deleting queued data or local secrets."""
     runtime: RuntimeData | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    _LOGGER.debug(
+        "Unloading integration entry: runtime_present=%s unsubscribers=%s",
+        runtime is not None,
+        0 if runtime is None else len(runtime.unsubscribers),
+    )
     if runtime is not None:
         for unsubscribe in runtime.unsubscribers:
             unsubscribe()
@@ -232,6 +389,163 @@ async def async_unload_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConf
 
 def _is_numeric_state(state: State | None) -> bool:
     return state is not None and state.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE)
+
+
+def _state_value_kind(state: State | None) -> str:
+    """Classify a state for diagnostics without exposing its value."""
+    if state is None:
+        return "missing"
+    if state.state == STATE_UNKNOWN:
+        return "unknown"
+    if state.state == STATE_UNAVAILABLE:
+        return "unavailable"
+    try:
+        parsed = Decimal(state.state)
+    except (InvalidOperation, TypeError, ValueError):
+        return "non_numeric"
+    return "numeric" if parsed.is_finite() else "non_finite"
+
+
+def _unit_kind(state: State | None) -> str:
+    """Classify only known unit labels so arbitrary attributes never enter logs."""
+    if state is None:
+        return "missing"
+    raw_unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+    if raw_unit is None:
+        return "missing"
+    normalized = str(raw_unit).lower()
+    return {
+        "": "empty",
+        "%": "percent",
+        "kg": "kg",
+        "g": "g",
+        "lb": "lb",
+    }.get(normalized, "other")
+
+
+def _state_debug_summary(state: State | None) -> str:
+    """Return source metadata; raw fields are opt-in when this logger is DEBUG."""
+    if state is None:
+        return "present=false"
+    summary = (
+        "present=true "
+        f"value_kind={_state_value_kind(state)} "
+        f"unit_kind={_unit_kind(state)} "
+        f"state_changed={state.last_changed == state.last_updated}"
+    )
+    if _LOGGER.isEnabledFor(logging.DEBUG):
+        summary += (
+            f" entity_id={getattr(state, 'entity_id', 'unknown')}"
+            f" state={state.state!r}"
+            f" unit={state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)!r}"
+            f" last_changed={_debug_time(state.last_changed)}"
+            f" last_updated={_debug_time(state.last_updated)}"
+        )
+    return summary
+
+
+def _debug_time(value: datetime | None) -> str:
+    """Format a timestamp only for explicitly enabled debug logging."""
+    return value.isoformat() if isinstance(value, datetime) else "unknown"
+
+
+def _measurement_debug_summary(measurement: CanonicalMeasurement) -> str:
+    """Return canonical values and times only for an explicitly enabled debug run."""
+    if not _LOGGER.isEnabledFor(logging.DEBUG):
+        return "values_redacted=true"
+    return (
+        f"weight_kg={measurement.weight_kg!r}"
+        f" body_fat_pct={measurement.body_fat_pct!r}"
+        f" measured_at={_debug_time(measurement.measured_at)}"
+        f" received_at={_debug_time(measurement.received_at)}"
+        f" utc_offset_seconds={measurement.utc_offset_seconds}"
+    )
+
+
+def _event_debug_suffix(event: Event) -> str:
+    """Include the event timestamp only while debug logging is enabled."""
+    if not _LOGGER.isEnabledFor(logging.DEBUG):
+        return ""
+    return f" event_time={_debug_time(getattr(event, 'time_fired', None))}"
+
+
+def _event_time_relation(event: Event, state: State | None) -> str:
+    """Describe event/state ordering without logging either timestamp."""
+    if state is None:
+        return "unknown"
+    try:
+        if event.time_fired < state.last_updated:
+            return "before_state_update"
+        if event.time_fired > state.last_updated:
+            return "after_state_update"
+        return "same_as_state_update"
+    except (AttributeError, TypeError):
+        return "unknown"
+
+
+def _body_fat_freshness(body_fat: State | None, pending: PendingWeight | None) -> str:
+    """Classify correlation timing without writing source or measurement times."""
+    if body_fat is None:
+        return "missing"
+    if pending is None:
+        return "no_pending_weight"
+    try:
+        if body_fat.last_updated < pending.measured_at:
+            return "before_pending_weight"
+        if body_fat.last_updated - pending.measured_at > _PAIRING_WINDOW:
+            return "outside_window"
+    except (AttributeError, TypeError):
+        return "unknown"
+    return "within_window"
+
+
+def _body_fat_delta_seconds(body_fat: State | None, pending: PendingWeight | None) -> str | float:
+    """Return the body-fat/pending-weight time delta for debug correlation analysis."""
+    if body_fat is None or pending is None:
+        return "not_applicable"
+    try:
+        return (body_fat.last_updated - pending.measured_at).total_seconds()
+    except (AttributeError, TypeError):
+        return "unknown"
+
+
+def _pending_weight_freshness(pending: PendingWeight | None) -> str:
+    """Classify pending-weight age without writing the measurement instant."""
+    if pending is None:
+        return "none"
+    try:
+        age = datetime.now(UTC) - pending.measured_at
+    except (AttributeError, TypeError):
+        return "unknown"
+    if age < timedelta(0):
+        return "future"
+    if age <= _PAIRING_WINDOW:
+        return "within_window"
+    return "outside_window"
+
+
+def _validation_category(error: MeasurementValidationError) -> str:
+    """Map validation messages to stable, value-free diagnostic categories."""
+    message = str(error)
+    if "must not be empty" in message:
+        return "missing_source"
+    if "fingerprint_key" in message:
+        return "fingerprint_key_invalid"
+    if "must include a timezone" in message:
+        return "timezone_missing"
+    if "must not precede" in message:
+        return "received_before_measured"
+    if "utc_offset_seconds" in message:
+        return "utc_offset_invalid"
+    if "must be numeric" in message:
+        return "non_numeric"
+    if "must be finite" in message:
+        return "non_finite"
+    if "must be between" in message:
+        return "out_of_range"
+    if "weight_unit" in message:
+        return "weight_unit_invalid"
+    return "invalid_measurement"
 
 
 def _utc_offset_seconds(measured_at: datetime, time_zone: str) -> int:

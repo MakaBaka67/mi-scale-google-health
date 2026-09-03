@@ -115,11 +115,17 @@ class HomeAssistantOAuthTransportTests(unittest.IsolatedAsyncioTestCase):
 
         mismatched = _verified_payload(point)
         mismatched["weight"]["weightGrams"] = 1.0
-        with self.assertRaises(DeliveryFailure) as verification_error:
+        with self.assertLogs(
+            "custom_components.mi_scale_google_health.home_assistant_oauth", level="DEBUG"
+        ) as logs, self.assertRaises(DeliveryFailure) as verification_error:
             await HomeAssistantGoogleHealthTransport(
                 FakeSession([FakeResponse(payload=mismatched)])
             ).async_verify(point)
         self.assertEqual(verification_error.exception.category, "verification_mismatch")
+        output = "\n".join(logs.output)
+        self.assertIn("result=metric_value_mismatch", output)
+        self.assertNotIn("76.4", output)
+        self.assertNotIn("aaaaaaaa", output)
 
     async def test_404_verification_is_retriable_and_logs_are_redacted(self) -> None:
         point = _point()

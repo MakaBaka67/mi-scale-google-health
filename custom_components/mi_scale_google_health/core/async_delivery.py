@@ -53,7 +53,15 @@ class AsyncDeliveryWorker:
     async def async_process_due(self, now: datetime) -> DeliveryResult:
         sent = retried = terminal = reauth_required = 0
         due = await self._executor(self._queue.due, now)
-        _LOGGER.debug("Delivery worker found %d due point(s)", len(due))
+        state_counts: dict[str, int] = {}
+        for queued in due:
+            state_counts[queued.state] = state_counts.get(queued.state, 0) + 1
+        _LOGGER.debug(
+            "Delivery worker found %d due point(s): states=%s",
+            len(due),
+            ",".join(f"{state}={count}" for state, count in sorted(state_counts.items()))
+            or "none",
+        )
         for queued in due:
             outcome, requires_reauth = await self._async_deliver_one(queued, now)
             if outcome == "sent":
@@ -82,28 +90,65 @@ class AsyncDeliveryWorker:
         create_confirmed = False
         try:
             _LOGGER.debug(
-                "Sending queued metric=%s attempt=%d",
+                "Sending queued metric=%s attempt=%d: state=%s mode=%s point=%s",
                 queued.point.metric,
                 queued.attempts + 1,
+                queued.state,
+                (
+                    "verification_only"
+                    if queued.state == "verification_pending"
+                    else "create_then_verify"
+                ),
+                _point_debug_summary(queued.point),
             )
             if queued.state == "verification_pending":
                 await self._transport.async_verify(queued.point)
+                _LOGGER.debug(
+                    "Delivery point verification succeeded: metric=%s state=%s",
+                    queued.point.metric,
+                    queued.state,
+                )
             else:
                 create_confirmed = await self._transport.async_create(queued.point)
+                _LOGGER.debug(
+                    "Delivery point create completed: metric=%s confirmed=%s",
+                    queued.point.metric,
+                    create_confirmed,
+                )
                 await self._transport.async_verify(queued.point)
+                _LOGGER.debug(
+                    "Delivery point verification succeeded: metric=%s state=%s",
+                    queued.point.metric,
+                    queued.state,
+                )
         except DeliveryFailure as failure:
+            retryable = _is_retryable(failure)
+            _LOGGER.debug(
+                "Delivery point failed: metric=%s state=%s category=%s status_code=%s "
+                "create_confirmed=%s retryable=%s",
+                queued.point.metric,
+                queued.state,
+                failure.category,
+                failure.status_code,
+                create_confirmed,
+                retryable,
+            )
             if create_confirmed and failure.category == "verification_forbidden":
                 await self._executor(self._queue.mark_sent, queued.point.point_id, now)
                 _LOGGER.debug(
-                    "Queued metric=%s accepted after a completed create operation; readback is forbidden",
+                    "Queued metric=%s accepted after a completed create operation; "
+                    "readback is forbidden: queue_action=mark_sent",
                     queued.point.metric,
                 )
                 return "sent", 0
             if failure.category == "oauth_reauthorization_required":
                 await self._executor(self._queue.mark_reauth_pending, queued.point.point_id)
-                _LOGGER.debug("Queued metric=%s awaits OAuth reauthorization", queued.point.metric)
+                _LOGGER.debug(
+                    "Queued metric=%s awaits OAuth reauthorization: queue_action=reauth_pending",
+                    queued.point.metric,
+                )
                 return "terminal", 1
-            if _is_retryable(failure):
+            if retryable:
                 attempts = queued.attempts + 1
                 delay = _backoff_seconds(
                     attempts,
@@ -135,11 +180,33 @@ class AsyncDeliveryWorker:
                 return "retry", 0
             await self._executor(self._queue.mark_terminal, queued.point.point_id, failure.category)
             _LOGGER.debug(
-                "Queued metric=%s marked terminal: category=%s",
+                "Queued metric=%s marked terminal: category=%s queue_action=mark_terminal",
                 queued.point.metric,
                 failure.category,
             )
             return "terminal", int(failure.category == "oauth_reauthorization_required")
+        except Exception as error:
+            _LOGGER.debug(
+                "Delivery point raised an unexpected error: metric=%s state=%s error_type=%s",
+                queued.point.metric,
+                queued.state,
+                type(error).__name__,
+            )
+            raise
         await self._executor(self._queue.mark_sent, queued.point.point_id, now)
-        _LOGGER.debug("Queued metric=%s marked sent", queued.point.metric)
+        _LOGGER.debug(
+            "Queued metric=%s marked sent: queue_action=mark_sent",
+            queued.point.metric,
+        )
         return "sent", 0
+
+
+def _point_debug_summary(point: DeliveryPoint) -> str:
+    """Return point values/times only while this integration is explicitly in DEBUG."""
+    if not _LOGGER.isEnabledFor(logging.DEBUG):
+        return "values_redacted=true"
+    return (
+        f"value={point.value!r}"
+        f" measured_at={point.measured_at.isoformat()}"
+        f" utc_offset_seconds={point.utc_offset_seconds}"
+    )

@@ -9,6 +9,10 @@ All notable changes are documented here.
   write from being incorrectly recorded as a terminal delivery failure.
 - Keep readback verification mandatory for conflicts and incomplete create
   operations, which lack a completed create confirmation.
+- Expand debug diagnostics for source-event correlation, queue transitions,
+  operation completion, and verification mismatch categories. Source values,
+  entity IDs, and timestamps are included only when this integration is
+  explicitly set to `DEBUG`; credentials and HTTP payloads remain redacted.
 
 ## 0.2.0 - 2026-07-11
 
