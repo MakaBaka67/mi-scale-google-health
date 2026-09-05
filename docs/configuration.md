@@ -16,8 +16,10 @@
 3. Complete Google consent for health-metrics read and write access.
 4. Select the weight and body-fat sensors from the same scale and person.
 
-The integration uploads only complete measurements. A body-fat value older than
-the pending weight, or later than 30 seconds, is not combined with it.
+The integration uploads only complete measurements. Weight and body-fat source
+reports may arrive in either order, but must be observed within 30 seconds of
+each other. Home Assistant reports whose value is unchanged are also observed,
+so two consecutive weighings can legitimately produce the same rounded value.
 
 ## Reauthorization
 

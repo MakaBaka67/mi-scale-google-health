@@ -17,8 +17,10 @@ sends only weight and body-fat percentage to Google Health.
 
 ## Measurement and Delivery
 
-1. A new weight state starts a 30-second correlation window.
-2. A fresh body-fat state from the configured sensor completes the measurement.
+1. A changed or repeated weight report starts a 30-second correlation window.
+2. A changed or repeated body-fat report observed within that window completes
+   the measurement. The reports may arrive in either order; an incomplete
+   pending weight is discarded when its dedicated 30-second timer fires.
 3. The component validates values, normalizes weight, preserves the source
    event timestamp and stores the measurement before network I/O.
 4. It creates deterministic weight and body-fat points through the Google

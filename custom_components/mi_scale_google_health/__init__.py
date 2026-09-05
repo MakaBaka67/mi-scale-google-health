@@ -21,7 +21,12 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
     OAuth2Session,
     async_get_config_entry_implementation,
 )
-from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_state_report_event,
+    async_track_time_interval,
+)
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_BODY_FAT_ENTITY_ID, CONF_WEIGHT_ENTITY_ID, DOMAIN, STORAGE_PREFIX
@@ -62,6 +67,7 @@ class MeasurementBridge:
         self._fingerprint_key = fingerprint_key
         self._delivery_trigger = delivery_trigger
         self._pending_weight: PendingWeight | None = None
+        self._pending_weight_expiry: Callable[[], None] | None = None
 
     @property
     def weight_entity_id(self) -> str:
@@ -88,11 +94,44 @@ class MeasurementBridge:
             pending_freshness,
         )
 
+    @callback
+    def async_shutdown(self) -> None:
+        """Cancel bridge-owned timers when the config entry unloads."""
+        self._cancel_pending_weight_expiry()
+
+    @callback
+    def _cancel_pending_weight_expiry(self) -> None:
+        """Cancel the active pending-weight expiry timer, if any."""
+        if self._pending_weight_expiry is not None:
+            self._pending_weight_expiry()
+            self._pending_weight_expiry = None
+
+    @callback
+    def _expire_pending_weight(self, _now: datetime) -> None:
+        """Discard an incomplete correlation when its 30-second window closes."""
+        self._pending_weight_expiry = None
+        if self._pending_weight is None:
+            return
+        self._pending_weight = None
+        _LOGGER.debug(
+            "Pending weight discarded by expiry timer: reason=pairing_window_elapsed "
+            "window_seconds=%d",
+            int(_PAIRING_WINDOW.total_seconds()),
+        )
+
+    @callback
+    def _clear_pending_weight(self) -> None:
+        """Clear a pending weight and cancel its expiry timer."""
+        self._cancel_pending_weight_expiry()
+        self._pending_weight = None
+
     async def async_handle_weight_event(self, event: Event) -> None:
         old_state: State | None = event.data.get("old_state")
         new_state: State | None = event.data.get("new_state")
         _LOGGER.debug(
-            "Weight event received: old_state=%s new_state=%s event_time_relation=%s%s",
+            "Weight event received: event_type=%s old_state=%s new_state=%s "
+            "event_time_relation=%s%s",
+            event.event_type,
             _state_debug_summary(old_state),
             _state_debug_summary(new_state),
             _event_time_relation(event, new_state),
@@ -107,11 +146,18 @@ class MeasurementBridge:
         assert new_state is not None
         unit = str(new_state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, "kg")).lower()
         replaced_pending = self._pending_weight is not None
+        self._cancel_pending_weight_expiry()
+        observed_at = _event_observed_at(event, new_state)
         self._pending_weight = PendingWeight(
             value=new_state.state,
             unit=unit,
-            measured_at=new_state.last_updated,
+            measured_at=observed_at,
             received_at=event.time_fired,
+        )
+        self._pending_weight_expiry = async_call_later(
+            self._hass,
+            _PAIRING_WINDOW,
+            self._expire_pending_weight,
         )
         _LOGGER.debug(
             "Weight listener stored a pending measurement: state_kind=%s unit_kind=%s "
@@ -131,23 +177,29 @@ class MeasurementBridge:
         )
         if body_fat is None:
             _LOGGER.debug("Weight listener kept pending weight: reason=body_fat_missing")
-        elif body_fat.last_updated >= new_state.last_updated:
+        elif _body_fat_freshness(body_fat, self._pending_weight) == "within_window":
             _LOGGER.debug(
-                "Weight listener found a body-fat state at or after the pending weight: "
+                "Weight listener found a recently reported body-fat state: "
                 "freshness=%s",
                 freshness,
             )
-            await self.async_handle_body_fat_state(body_fat, source="weight_snapshot")
+            await self.async_handle_body_fat_state(
+                body_fat,
+                observed_at=_state_observed_at(body_fat),
+                source="weight_snapshot",
+            )
         else:
             _LOGGER.debug(
-                "Weight listener kept pending weight: reason=body_fat_predates_weight"
+                "Weight listener kept pending weight: reason=body_fat_outside_pairing_window"
             )
 
     async def async_handle_body_fat_event(self, event: Event) -> None:
         old_state: State | None = event.data.get("old_state")
         new_state: State | None = event.data.get("new_state")
         _LOGGER.debug(
-            "Body-fat event received: old_state=%s new_state=%s event_time_relation=%s%s",
+            "Body-fat event received: event_type=%s old_state=%s new_state=%s "
+            "event_time_relation=%s%s",
+            event.event_type,
             _state_debug_summary(old_state),
             _state_debug_summary(new_state),
             _event_time_relation(event, new_state),
@@ -156,11 +208,23 @@ class MeasurementBridge:
         if new_state is None:
             _LOGGER.debug("Body-fat event ignored: reason=missing_new_state")
             return
-        await self.async_handle_body_fat_state(new_state, source="event")
+        await self.async_handle_body_fat_state(
+            new_state,
+            observed_at=_event_observed_at(event, new_state),
+            source=event.event_type,
+        )
 
-    async def async_handle_body_fat_state(self, body_fat: State, *, source: str = "event") -> None:
+    async def async_handle_body_fat_state(
+        self,
+        body_fat: State,
+        *,
+        observed_at: datetime | None = None,
+        source: str = "event",
+    ) -> None:
+        if observed_at is None:
+            observed_at = _state_observed_at(body_fat)
         pending = self._pending_weight
-        freshness = _body_fat_freshness(body_fat, pending)
+        freshness = _body_fat_freshness(body_fat, pending, observed_at)
         pending_freshness = _pending_weight_freshness(pending)
         _LOGGER.debug(
             "Body-fat candidate evaluated: source=%s pending_weight=%s "
@@ -170,25 +234,21 @@ class MeasurementBridge:
             pending_freshness,
             _state_debug_summary(body_fat),
             freshness,
-            _body_fat_delta_seconds(body_fat, pending),
+            _body_fat_delta_seconds(body_fat, pending, observed_at),
         )
         if pending is None:
             _LOGGER.debug(
                 "Body-fat state ignored because no weight is pending: reason=no_pending_weight"
             )
             return
-        if body_fat.last_updated < pending.measured_at:
+        correlation_delta = observed_at - pending.measured_at
+        if abs(correlation_delta) > _PAIRING_WINDOW:
             _LOGGER.debug(
-                "Body-fat state ignored because it predates pending weight: "
-                "reason=predates_pending_weight"
+                "Body-fat state ignored because it is outside the pairing window: "
+                "reason=outside_pairing_window"
             )
-            return
-        if body_fat.last_updated - pending.measured_at > _PAIRING_WINDOW:
-            _LOGGER.debug(
-                "Body-fat state ignored because pending weight expired: "
-                "reason=pending_weight_expired"
-            )
-            self._pending_weight = None
+            if correlation_delta > _PAIRING_WINDOW:
+                self._clear_pending_weight()
             return
         if not _is_numeric_state(body_fat):
             _LOGGER.debug(
@@ -202,14 +262,14 @@ class MeasurementBridge:
                 "Rejected a body-fat state: reason=unsupported_unit unit_kind=%s",
                 _unit_kind(body_fat),
             )
-            self._pending_weight = None
+            self._clear_pending_weight()
             return
         _LOGGER.debug(
             "Body-fat state completed the pending source correlation: "
             "source=%s correlation=accepted",
             source,
         )
-        self._pending_weight = None
+        self._clear_pending_weight()
         try:
             measurement = create_measurement(
                 source_id=self._entry.entry_id,
@@ -343,10 +403,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
     unsubscribers: list[Callable[[], None]] = [
         async_track_state_change_event(hass, bridge.weight_entity_id, _weight_listener),
         async_track_state_change_event(hass, bridge.body_fat_entity_id, _body_fat_listener),
+        async_track_state_report_event(hass, bridge.weight_entity_id, _weight_listener),
+        async_track_state_report_event(hass, bridge.body_fat_entity_id, _body_fat_listener),
+        bridge.async_shutdown,
     ]
     _LOGGER.debug(
-        "Registered weight and body-fat state listeners: weight_entity_id=%s "
-        "body_fat_entity_id=%s delivery_worker_available=%s",
+        "Registered weight and body-fat state_changed+state_reported listeners: "
+        "weight_entity_id=%s body_fat_entity_id=%s delivery_worker_available=%s",
         bridge.weight_entity_id,
         bridge.body_fat_entity_id,
         delivery_worker is not None,
@@ -440,6 +503,7 @@ def _state_debug_summary(state: State | None) -> str:
             f" unit={state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)!r}"
             f" last_changed={_debug_time(state.last_changed)}"
             f" last_updated={_debug_time(state.last_updated)}"
+            f" last_reported={_debug_time(_state_observed_at(state))}"
         )
     return summary
 
@@ -466,7 +530,12 @@ def _event_debug_suffix(event: Event) -> str:
     """Include the event timestamp only while debug logging is enabled."""
     if not _LOGGER.isEnabledFor(logging.DEBUG):
         return ""
-    return f" event_time={_debug_time(getattr(event, 'time_fired', None))}"
+    state = event.data.get("new_state")
+    observed_at = _event_observed_at(event, state) if isinstance(state, State) else None
+    return (
+        f" event_time={_debug_time(getattr(event, 'time_fired', None))}"
+        f" observed_at={_debug_time(observed_at)}"
+    )
 
 
 def _event_time_relation(event: Event, state: State | None) -> str:
@@ -474,37 +543,62 @@ def _event_time_relation(event: Event, state: State | None) -> str:
     if state is None:
         return "unknown"
     try:
-        if event.time_fired < state.last_updated:
-            return "before_state_update"
-        if event.time_fired > state.last_updated:
-            return "after_state_update"
-        return "same_as_state_update"
+        observed_at = _event_observed_at(event, state)
+        if event.time_fired < observed_at:
+            return "before_observation"
+        if event.time_fired > observed_at:
+            return "after_observation"
+        return "same_as_observation"
     except (AttributeError, TypeError):
         return "unknown"
 
 
-def _body_fat_freshness(body_fat: State | None, pending: PendingWeight | None) -> str:
+def _event_observed_at(event: Event, state: State) -> datetime:
+    """Return when Home Assistant observed this changed or repeated state write."""
+    last_reported = event.data.get("last_reported")
+    if isinstance(last_reported, datetime):
+        return last_reported
+    return _state_observed_at(state)
+
+
+def _state_observed_at(state: State) -> datetime:
+    """Return the latest write time, including an unchanged state report."""
+    return getattr(state, "last_reported", state.last_updated)
+
+
+def _body_fat_freshness(
+    body_fat: State | None,
+    pending: PendingWeight | None,
+    observed_at: datetime | None = None,
+) -> str:
     """Classify correlation timing without writing source or measurement times."""
     if body_fat is None:
         return "missing"
     if pending is None:
         return "no_pending_weight"
     try:
-        if body_fat.last_updated < pending.measured_at:
+        delta = (observed_at or _state_observed_at(body_fat)) - pending.measured_at
+        if delta < -_PAIRING_WINDOW:
             return "before_pending_weight"
-        if body_fat.last_updated - pending.measured_at > _PAIRING_WINDOW:
+        if delta > _PAIRING_WINDOW:
             return "outside_window"
     except (AttributeError, TypeError):
         return "unknown"
     return "within_window"
 
 
-def _body_fat_delta_seconds(body_fat: State | None, pending: PendingWeight | None) -> str | float:
+def _body_fat_delta_seconds(
+    body_fat: State | None,
+    pending: PendingWeight | None,
+    observed_at: datetime | None = None,
+) -> str | float:
     """Return the body-fat/pending-weight time delta for debug correlation analysis."""
     if body_fat is None or pending is None:
         return "not_applicable"
     try:
-        return (body_fat.last_updated - pending.measured_at).total_seconds()
+        return (
+            (observed_at or _state_observed_at(body_fat)) - pending.measured_at
+        ).total_seconds()
     except (AttributeError, TypeError):
         return "unknown"
 

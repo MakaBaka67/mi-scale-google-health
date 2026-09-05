@@ -13,6 +13,10 @@ All notable changes are documented here.
   operation completion, and verification mismatch categories. Source values,
   entity IDs, and timestamps are included only when this integration is
   explicitly set to `DEBUG`; credentials and HTTP payloads remain redacted.
+- Observe both Home Assistant `state_changed` and `state_reported` events so a
+  repeated weight or body-fat value can still represent a new weighing.
+- Correlate source reports in either order within 30 seconds and expire an
+  incomplete pending weight with a dedicated timer when that window closes.
 
 ## 0.2.0 - 2026-07-11
 

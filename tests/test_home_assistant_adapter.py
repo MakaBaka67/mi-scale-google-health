@@ -54,13 +54,6 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_queues_weight_only_after_a_fresh_body_fat_state(self) -> None:
         with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
-            self.hass.states.async_set(
-                "sensor.scale_body_fat",
-                "18.1",
-                {"unit_of_measurement": "%"},
-            )
-            await self.hass.async_block_till_done()
-
             self.hass.states.async_set("sensor.scale_weight", "76.4", {"unit_of_measurement": "kg"})
             weight_state = self.hass.states.get("sensor.scale_weight")
             assert weight_state is not None
@@ -81,10 +74,9 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({item.point.measured_at for item in queued}, {weight_state.last_updated})
 
         output = "\n".join(logs.output)
-        self.assertIn("Body-fat state ignored because no weight is pending", output)
+        self.assertIn("reason=body_fat_missing", output)
         self.assertIn("Measurement was accepted by the persistent queue", output)
         self.assertIn("entity_id=sensor.scale_body_fat", output)
-        self.assertIn("state='18.1'", output)
         self.assertIn("state='18.2'", output)
         self.assertIn("entity_id=sensor.scale_weight", output)
         self.assertIn("state='76.4'", output)
@@ -98,11 +90,13 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
 
     async def test_logs_when_weight_has_only_a_stale_body_fat_snapshot(self) -> None:
+        stale_at = datetime.now(UTC) - timedelta(seconds=31)
         with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
             self.hass.states.async_set(
                 "sensor.scale_body_fat",
                 "18.1",
                 {"unit_of_measurement": "%"},
+                timestamp=stale_at.timestamp(),
             )
             await self.hass.async_block_till_done()
 
@@ -117,12 +111,111 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Weight event received", output)
         self.assertIn("value_kind=numeric", output)
         self.assertIn("freshness=before_pending_weight", output)
-        self.assertIn("reason=body_fat_predates_weight", output)
+        self.assertIn("reason=body_fat_outside_pairing_window", output)
         self.assertIn("entity_id=sensor.scale_body_fat", output)
         self.assertIn("state='18.1'", output)
         self.assertIn("entity_id=sensor.scale_weight", output)
         self.assertIn("state='76.4'", output)
         self.assertIn("event_time=", output)
+
+    async def test_queues_when_body_fat_is_reported_with_the_same_value(self) -> None:
+        stale_at = datetime.now(UTC) - timedelta(minutes=2)
+        self.hass.states.async_set(
+            "sensor.scale_body_fat",
+            "18.2",
+            {"unit_of_measurement": "%"},
+            timestamp=stale_at.timestamp(),
+        )
+        await self.hass.async_block_till_done()
+
+        with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
+            self.hass.states.async_set(
+                "sensor.scale_weight",
+                "76.4",
+                {"unit_of_measurement": "kg"},
+            )
+            weight_state = self.hass.states.get("sensor.scale_weight")
+            assert weight_state is not None
+            await self.hass.async_block_till_done()
+
+            self.hass.states.async_set(
+                "sensor.scale_body_fat",
+                "18.2",
+                {"unit_of_measurement": "%"},
+            )
+            await self.hass.async_block_till_done()
+
+        runtime = self.hass.data[DOMAIN][self.entry.entry_id]
+        queued = runtime.bridge._queue.due(datetime.now(UTC))
+        self.assertEqual({item.point.metric for item in queued}, {"weight", "body-fat"})
+        self.assertEqual({item.point.measured_at for item in queued}, {weight_state.last_reported})
+        output = "\n".join(logs.output)
+        self.assertIn("event_type=state_reported", output)
+        self.assertIn("source=state_reported correlation=accepted", output)
+
+    async def test_queues_when_recent_body_fat_report_precedes_weight(self) -> None:
+        self.hass.states.async_set(
+            "sensor.scale_body_fat",
+            "18.2",
+            {"unit_of_measurement": "%"},
+        )
+        body_fat_state = self.hass.states.get("sensor.scale_body_fat")
+        assert body_fat_state is not None
+        await self.hass.async_block_till_done()
+
+        self.hass.states.async_set(
+            "sensor.scale_weight",
+            "76.4",
+            {"unit_of_measurement": "kg"},
+        )
+        await self.hass.async_block_till_done()
+
+        runtime = self.hass.data[DOMAIN][self.entry.entry_id]
+        queued = runtime.bridge._queue.due(datetime.now(UTC))
+        self.assertEqual({item.point.metric for item in queued}, {"weight", "body-fat"})
+        self.assertIsNone(runtime.bridge._pending_weight)
+        self.assertIsNone(runtime.bridge._pending_weight_expiry)
+
+    async def test_queues_when_weight_and_body_fat_are_both_reported_again(self) -> None:
+        runtime = self.hass.data[DOMAIN][self.entry.entry_id]
+        stale_at = datetime.now(UTC) - timedelta(minutes=2)
+        self.hass.states.async_set(
+            "sensor.scale_weight",
+            "76.4",
+            {"unit_of_measurement": "kg"},
+            timestamp=stale_at.timestamp(),
+        )
+        await self.hass.async_block_till_done()
+        runtime.bridge._clear_pending_weight()
+        self.hass.states.async_set(
+            "sensor.scale_body_fat",
+            "18.2",
+            {"unit_of_measurement": "%"},
+            timestamp=(stale_at + timedelta(seconds=1)).timestamp(),
+        )
+        await self.hass.async_block_till_done()
+
+        with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
+            self.hass.states.async_set(
+                "sensor.scale_weight",
+                "76.4",
+                {"unit_of_measurement": "kg"},
+            )
+            await self.hass.async_block_till_done()
+            weight_state = self.hass.states.get("sensor.scale_weight")
+            assert weight_state is not None
+
+            self.hass.states.async_set(
+                "sensor.scale_body_fat",
+                "18.2",
+                {"unit_of_measurement": "%"},
+            )
+            await self.hass.async_block_till_done()
+
+        queued = runtime.bridge._queue.due(datetime.now(UTC))
+        self.assertEqual({item.point.metric for item in queued}, {"weight", "body-fat"})
+        self.assertEqual({item.point.measured_at for item in queued}, {weight_state.last_reported})
+        self.assertGreaterEqual("\n".join(logs.output).count("event_type=state_reported"), 2)
 
     async def test_drops_body_fat_after_the_pending_weight_window(self) -> None:
         runtime = self.hass.data[DOMAIN][self.entry.entry_id]
@@ -145,7 +238,25 @@ class HomeAssistantAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(runtime.bridge._pending_weight)
         self.assertEqual(runtime.bridge._queue.due(datetime.now(UTC)), [])
-        self.assertIn("pending weight expired", "\n".join(logs.output))
+        self.assertIn("outside the pairing window", "\n".join(logs.output))
+
+    async def test_pending_weight_expires_without_another_source_event(self) -> None:
+        runtime = self.hass.data[DOMAIN][self.entry.entry_id]
+        self.hass.states.async_set(
+            "sensor.scale_weight",
+            "76.4",
+            {"unit_of_measurement": "kg"},
+        )
+        await self.hass.async_block_till_done()
+        self.assertIsNotNone(runtime.bridge._pending_weight)
+        self.assertIsNotNone(runtime.bridge._pending_weight_expiry)
+        runtime.bridge._cancel_pending_weight_expiry()
+
+        with self.assertLogs("custom_components.mi_scale_google_health", level="DEBUG") as logs:
+            runtime.bridge._expire_pending_weight(datetime.now(UTC) + timedelta(seconds=30))
+
+        self.assertIsNone(runtime.bridge._pending_weight)
+        self.assertIn("reason=pairing_window_elapsed", "\n".join(logs.output))
 
     def test_uses_the_configured_timezone_at_the_measurement_instant(self) -> None:
         self.assertEqual(
