@@ -4,10 +4,11 @@
   "codeowners": ["@olmedocr"],
   "config_flow": true,
   "dependencies": ["application_credentials"],
+  "after_dependencies": ["bluetooth"],
   "documentation": "https://github.com/olmedocr/mi-scale-google-health#readme",
   "integration_type": "service",
   "issue_tracker": "https://github.com/olmedocr/mi-scale-google-health/issues",
   "iot_class": "cloud_push",
   "requirements": [],
-  "version": "0.2.1-rc.2"
+  "version": "0.3.0"
 }

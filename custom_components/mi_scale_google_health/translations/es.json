@@ -20,6 +20,40 @@
       "reauth_successful": "El acceso a Google Health se ha autorizado de nuevo."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Receptor BLE opcional para Mi Scale 2",
+        "description": "Opcionalmente escucha de forma pasiva los anuncios Bluetooth de Mi Body Composition Scale 2 (0x181B) para recuperar mediciones finalizadas que llegan tras bajarte de la báscula.",
+        "data": {
+          "ble_enabled": "Activar receptor BLE pasivo Mi Scale 2 (0x181B)",
+          "ble_scale_address": "Dirección MAC Bluetooth de la báscula"
+        }
+      }
+    },
+    "error": {
+      "ble_address_required": "Introduce la dirección MAC Bluetooth de la báscula para activar el receptor BLE pasivo.",
+      "invalid_ble_address": "Introduce una dirección MAC Bluetooth válida (por ejemplo AA:BB:CC:DD:EE:FF)."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ble_mass": {
+        "name": "Peso"
+      },
+      "ble_impedance": {
+        "name": "Impedancia"
+      },
+      "ble_mass_non_stabilized": {
+        "name": "Peso no estabilizado"
+      }
+    },
+    "binary_sensor": {
+      "ble_stabilized": {
+        "name": "Estabilizado"
+      }
+    }
+  },
   "application_credentials": {
     "description": "Crea un cliente OAuth web de Google Health, añade la URI de redirección de Home Assistant en Google Cloud e introduce aquí el ID y el secreto de cliente."
   }

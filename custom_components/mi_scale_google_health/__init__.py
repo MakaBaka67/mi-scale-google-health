@@ -13,8 +13,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+)
+from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.config_entry_oauth2_flow import (
     ImplementationUnavailableError,
@@ -29,14 +34,24 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_BODY_FAT_ENTITY_ID, CONF_WEIGHT_ENTITY_ID, DOMAIN, STORAGE_PREFIX
+from .ble_receiver import BleScaleReceiver
+from .const import (
+    CONF_BLE_ENABLED,
+    CONF_BLE_SCALE_ADDRESS,
+    CONF_BODY_FAT_ENTITY_ID,
+    CONF_WEIGHT_ENTITY_ID,
+    DOMAIN,
+    STORAGE_PREFIX,
+)
 from .core.async_delivery import AsyncDeliveryWorker
+from .core.ble_scale import normalize_ble_address
 from .core.domain import CanonicalMeasurement, MeasurementValidationError, create_measurement
 from .core.queue import PersistentQueue
 from .home_assistant_oauth import HomeAssistantGoogleHealthTransport
 
 _LOGGER = logging.getLogger(__name__)
 _PAIRING_WINDOW = timedelta(seconds=30)
+_BLE_PLATFORMS: tuple[Platform, ...] = (Platform.SENSOR, Platform.BINARY_SENSOR)
 
 
 type MiScaleGoogleHealthConfigEntry = ConfigEntry
@@ -68,6 +83,7 @@ class MeasurementBridge:
         self._delivery_trigger = delivery_trigger
         self._pending_weight: PendingWeight | None = None
         self._pending_weight_expiry: Callable[[], None] | None = None
+        self._last_live_body_fat_at: datetime | None = None
 
     @property
     def weight_entity_id(self) -> str:
@@ -137,6 +153,14 @@ class MeasurementBridge:
             _event_time_relation(event, new_state),
             _event_debug_suffix(event),
         )
+        ignore_reason = _ignore_startup_or_restore_reason(self._hass, event, old_state)
+        if ignore_reason is not None:
+            _LOGGER.debug(
+                "Weight event ignored: reason=%s event_type=%s",
+                ignore_reason,
+                event.event_type,
+            )
+            return
         if not _is_numeric_state(new_state):
             _LOGGER.debug(
                 "Weight event ignored: reason=missing_or_unavailable new_state=%s",
@@ -178,16 +202,22 @@ class MeasurementBridge:
         if body_fat is None:
             _LOGGER.debug("Weight listener kept pending weight: reason=body_fat_missing")
         elif _body_fat_freshness(body_fat, self._pending_weight) == "within_window":
-            _LOGGER.debug(
-                "Weight listener found a recently reported body-fat state: "
-                "freshness=%s",
-                freshness,
-            )
-            await self.async_handle_body_fat_state(
-                body_fat,
-                observed_at=_state_observed_at(body_fat),
-                source="weight_snapshot",
-            )
+            body_fat_observed_at = _state_observed_at(body_fat)
+            if self._last_live_body_fat_at != body_fat_observed_at:
+                _LOGGER.debug(
+                    "Weight listener kept pending weight: reason=body_fat_not_observed_live"
+                )
+            else:
+                _LOGGER.debug(
+                    "Weight listener found a recently reported body-fat state: "
+                    "freshness=%s",
+                    freshness,
+                )
+                await self.async_handle_body_fat_state(
+                    body_fat,
+                    observed_at=body_fat_observed_at,
+                    source="weight_snapshot",
+                )
         else:
             _LOGGER.debug(
                 "Weight listener kept pending weight: reason=body_fat_outside_pairing_window"
@@ -205,12 +235,23 @@ class MeasurementBridge:
             _event_time_relation(event, new_state),
             _event_debug_suffix(event),
         )
+        ignore_reason = _ignore_startup_or_restore_reason(self._hass, event, old_state)
+        if ignore_reason is not None:
+            _LOGGER.debug(
+                "Body-fat event ignored: reason=%s event_type=%s",
+                ignore_reason,
+                event.event_type,
+            )
+            return
         if new_state is None:
             _LOGGER.debug("Body-fat event ignored: reason=missing_new_state")
             return
+        observed_at = _event_observed_at(event, new_state)
+        if _is_numeric_state(new_state):
+            self._last_live_body_fat_at = observed_at
         await self.async_handle_body_fat_state(
             new_state,
-            observed_at=_event_observed_at(event, new_state),
+            observed_at=observed_at,
             source=event.event_type,
         )
 
@@ -327,6 +368,36 @@ class RuntimeData:
     bridge: MeasurementBridge
     delivery_worker: AsyncDeliveryWorker | None
     unsubscribers: tuple[Callable[[], None], ...]
+    ble_receiver: BleScaleReceiver | None = None
+    ble_platforms_loaded: bool = False
+
+
+async def _async_reload_entry(
+    hass: HomeAssistant, entry: MiScaleGoogleHealthConfigEntry
+) -> None:
+    """Reload config entry when optional BLE settings change."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def _async_create_ble_receiver(
+    hass: HomeAssistant, entry: MiScaleGoogleHealthConfigEntry
+) -> BleScaleReceiver | None:
+    """Start the optional passive Mi Scale 2 BLE receiver if enabled in entry options."""
+    if not entry.options.get(CONF_BLE_ENABLED, False):
+        return None
+    raw_address = str(entry.options.get(CONF_BLE_SCALE_ADDRESS, "")).strip()
+    if not raw_address:
+        _LOGGER.warning("Optional BLE scale receiver enabled without a configured MAC address")
+        return None
+    try:
+        address = normalize_ble_address(raw_address)
+    except ValueError:
+        _LOGGER.warning("Optional BLE scale receiver disabled: invalid Bluetooth MAC address")
+        return None
+    receiver = BleScaleReceiver(hass, entry.entry_id, address)
+    if not await receiver.async_start():
+        return None
+    return receiver
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfigEntry) -> bool:
@@ -425,13 +496,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConfi
         unsubscribers.append(async_track_time_interval(hass, _delivery_timer, timedelta(minutes=1)))
         hass.async_create_task(_async_run_delivery("startup"))
 
+    ble_receiver = await _async_create_ble_receiver(hass, entry)
+    if ble_receiver is not None:
+        unsubscribers.append(ble_receiver.async_stop)
+
+    update_listener = getattr(entry, "add_update_listener", None)
+    if callable(update_listener):
+        unsubscribers.append(update_listener(_async_reload_entry))
+
     runtime = RuntimeData(
         bridge=bridge,
         delivery_worker=delivery_worker,
         unsubscribers=tuple(unsubscribers),
+        ble_receiver=ble_receiver,
     )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
-    _LOGGER.debug("Mi Scale Google Health entry setup completed")
+    if ble_receiver is not None:
+        await hass.config_entries.async_forward_entry_setups(entry, _BLE_PLATFORMS)
+        runtime.ble_platforms_loaded = True
+    _LOGGER.debug(
+        "Mi Scale Google Health entry setup completed: ble_receiver_enabled=%s",
+        ble_receiver is not None,
+    )
     return True
 
 
@@ -439,15 +525,35 @@ async def async_unload_entry(hass: HomeAssistant, entry: MiScaleGoogleHealthConf
     """Unload listeners without deleting queued data or local secrets."""
     runtime: RuntimeData | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     _LOGGER.debug(
-        "Unloading integration entry: runtime_present=%s unsubscribers=%s",
+        "Unloading integration entry: runtime_present=%s unsubscribers=%s ble_platforms=%s",
         runtime is not None,
         0 if runtime is None else len(runtime.unsubscribers),
+        False if runtime is None else runtime.ble_platforms_loaded,
     )
+    unload_ok = True
     if runtime is not None:
+        if runtime.ble_platforms_loaded:
+            unload_ok = await hass.config_entries.async_unload_platforms(entry, _BLE_PLATFORMS)
         for unsubscribe in runtime.unsubscribers:
             unsubscribe()
     _LOGGER.debug("Mi Scale Google Health entry unloaded")
-    return True
+    return unload_ok
+
+
+def _ignore_startup_or_restore_reason(
+    hass: HomeAssistant,
+    event: Event,
+    old_state: State | None,
+) -> str | None:
+    """Reject startup and reload restorations so stale values never queue as new."""
+    if hass.state is not CoreState.running:
+        return "hass_not_running"
+    if event.event_type == "state_changed":
+        if old_state is None:
+            return "initial_state_restore"
+        if old_state.state == STATE_UNAVAILABLE:
+            return "unavailable_recovery"
+    return None
 
 
 def _is_numeric_state(state: State | None) -> bool:

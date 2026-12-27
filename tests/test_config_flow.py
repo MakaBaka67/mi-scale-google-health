@@ -1,5 +1,8 @@
 import unittest
+from types import MappingProxyType
+from unittest.mock import PropertyMock, patch
 
+from homeassistant.config_entries import SOURCE_USER, ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.config_entry_oauth2_flow import (
@@ -8,8 +11,15 @@ from homeassistant.helpers.config_entry_oauth2_flow import (
     async_register_implementation,
 )
 
-from custom_components.mi_scale_google_health.config_flow import MiScaleGoogleHealthConfigFlow
-from custom_components.mi_scale_google_health.const import DOMAIN
+from custom_components.mi_scale_google_health.config_flow import (
+    MiScaleGoogleHealthConfigFlow,
+    MiScaleGoogleHealthOptionsFlow,
+)
+from custom_components.mi_scale_google_health.const import (
+    CONF_BLE_ENABLED,
+    CONF_BLE_SCALE_ADDRESS,
+    DOMAIN,
+)
 
 
 class FakeOAuthImplementation(AbstractOAuth2Implementation):
@@ -72,3 +82,56 @@ class ConfigFlowTests(unittest.IsolatedAsyncioTestCase):
             implementation.resolved_data,
             {"state": {"flow_id": "synthetic-flow"}, "code": "synthetic-code"},
         )
+
+    async def test_options_flow_validates_and_normalizes_ble_address(self) -> None:
+        entry = ConfigEntry(
+            data={},
+            discovery_keys=MappingProxyType({}),
+            domain=DOMAIN,
+            entry_id="synthetic-entry",
+            minor_version=1,
+            options={},
+            pref_disable_new_entities=False,
+            pref_disable_polling=False,
+            source=SOURCE_USER,
+            subentries_data=None,
+            title="Synthetic",
+            unique_id="synthetic-unique",
+            version=1,
+        )
+        flow = MiScaleGoogleHealthOptionsFlow()
+        with patch.object(
+            MiScaleGoogleHealthOptionsFlow,
+            "config_entry",
+            new_callable=PropertyMock,
+            return_value=entry,
+        ):
+            missing = await flow.async_step_init(
+                {CONF_BLE_ENABLED: True, CONF_BLE_SCALE_ADDRESS: ""}
+            )
+            self.assertEqual(missing["type"], FlowResultType.FORM)
+            self.assertEqual(missing["errors"], {CONF_BLE_SCALE_ADDRESS: "ble_address_required"})
+
+            invalid = await flow.async_step_init(
+                {CONF_BLE_ENABLED: True, CONF_BLE_SCALE_ADDRESS: "invalid-mac"}
+            )
+            self.assertEqual(invalid["type"], FlowResultType.FORM)
+            self.assertEqual(invalid["errors"], {CONF_BLE_SCALE_ADDRESS: "invalid_ble_address"})
+
+            valid = await flow.async_step_init(
+                {CONF_BLE_ENABLED: True, CONF_BLE_SCALE_ADDRESS: "aa-bb-cc-dd-ee-ff"}
+            )
+            self.assertEqual(valid["type"], FlowResultType.CREATE_ENTRY)
+            self.assertEqual(
+                valid["data"],
+                {CONF_BLE_ENABLED: True, CONF_BLE_SCALE_ADDRESS: "AA:BB:CC:DD:EE:FF"},
+            )
+
+            disabled = await flow.async_step_init(
+                {CONF_BLE_ENABLED: False, CONF_BLE_SCALE_ADDRESS: ""}
+            )
+            self.assertEqual(disabled["type"], FlowResultType.CREATE_ENTRY)
+            self.assertEqual(
+                disabled["data"],
+                {CONF_BLE_ENABLED: False, CONF_BLE_SCALE_ADDRESS: ""},
+            )

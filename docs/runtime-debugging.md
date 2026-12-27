@@ -63,3 +63,11 @@ terminal policy.
 `verification_not_ready` is retryable. `oauth_reauthorization_required` keeps
 the queue item in `reauth_pending` until Home Assistant completes the standard
 reauthorization flow.
+
+When the optional passive BLE receiver is enabled, debug logs from
+`custom_components.mi_scale_google_health.ble_receiver` report only redacted
+frame and decision categories (`frame_kind`, `decision`, `has_impedance`,
+`stabilized`, `auto_reset_scheduled`). Raw weights, impedances, MAC addresses,
+RTC values, and payloads are never written to logs. Source events ignored during
+startup or reload log `reason=hass_not_running`, `reason=initial_state_restore`,
+`reason=unavailable_recovery`, or `reason=body_fat_not_observed_live`.

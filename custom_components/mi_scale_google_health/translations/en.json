@@ -20,6 +20,40 @@
       "reauth_successful": "Google Health access has been reauthorized."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optional Mi Scale 2 BLE receiver",
+        "description": "Optionally listen passively to Mi Body Composition Scale 2 (0x181B) Bluetooth advertisements to recover finalized readings that arrive after stepping off the scale.",
+        "data": {
+          "ble_enabled": "Enable passive Mi Scale 2 (0x181B) BLE receiver",
+          "ble_scale_address": "Scale Bluetooth MAC address"
+        }
+      }
+    },
+    "error": {
+      "ble_address_required": "Enter the scale Bluetooth MAC address to enable the passive BLE receiver.",
+      "invalid_ble_address": "Enter a valid Bluetooth MAC address (for example AA:BB:CC:DD:EE:FF)."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ble_mass": {
+        "name": "Mass"
+      },
+      "ble_impedance": {
+        "name": "Impedance"
+      },
+      "ble_mass_non_stabilized": {
+        "name": "Mass non-stabilized"
+      }
+    },
+    "binary_sensor": {
+      "ble_stabilized": {
+        "name": "Stabilized"
+      }
+    }
+  },
   "application_credentials": {
     "description": "Create a Google OAuth web client for Google Health, add Home Assistant's redirect URI in Google Cloud, then enter the client ID and secret here."
   }

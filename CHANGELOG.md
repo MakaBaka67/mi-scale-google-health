@@ -2,6 +2,22 @@
 
 All notable changes are documented here.
 
+## 0.3.0 - 2026-12-27
+
+- Add an optional, isolated passive BLE receiver for Xiaomi Mi Body Composition
+  Scale 2 (`0x181B`), configurable from the integration options flow and
+  disabled by default.
+- Recover finalized weight and impedance from post-step-off (`mass_removed=True`)
+  advertisements using session tracking and the scale's embedded 7-byte RTC
+  timestamp, persisting only the last RTC tuple in private `.storage` to prevent
+  stale replays across restarts without storing health values.
+- Expose `Mass`, `Impedance`, `Stabilized` (with automatic reset after recovery),
+  and diagnostic `Mass non-stabilized` entities when the optional BLE receiver is
+  enabled.
+- Harden `MeasurementBridge` against Home Assistant startup and integration
+  reload restorations (`hass.state != CoreState.running`, initial `None` or
+  `unavailable` transitions, and startup-restored body-fat snapshots).
+
 ## 0.2.1 - 2026-07-29
 
 - Treat a completed Google Health create operation as authoritative when the

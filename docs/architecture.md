@@ -4,7 +4,7 @@
 
 ```text
 Mi Body Composition Scale 2
-  -> Xiaomi BLE and Bodymiscale source sensors
+  -> Xiaomi BLE (or optional passive 0x181B BLE receiver) and Bodymiscale source sensors
   -> mi_scale_google_health
   -> persistent SQLite queue
   -> Google Health POST
@@ -15,21 +15,42 @@ The integration is designed for one person. Home Assistant keeps source-entity
 history and all metrics that its source integrations expose. This component
 sends only weight and body-fat percentage to Google Health.
 
+## Optional Passive BLE Receiver (`0x181B`)
+
+By default, the integration only consumes configured Home Assistant sensor
+entities and does not touch Bluetooth. When enabled in the integration options,
+an isolated passive receiver subscribes to Home Assistant's `bluetooth` bus for
+the configured Mi Body Composition Scale 2 MAC address (`0x181B` service data):
+
+- Parses the 13-byte payload in pure Python (`core/ble_scale.py`) with zero
+  third-party runtime dependencies.
+- Tracks active sessions and the scale's embedded 7-byte RTC timestamp so
+  finalized readings that only arrive after stepping off (`mass_removed=True`)
+  are recovered once without re-publishing stale or duplicate broadcasts.
+- Persists only the last finalized/baseline RTC timestamp tuple in Home
+  Assistant private `.storage` (no weight, impedance, or health measurements).
+- Exposes `Mass`, `Impedance`, `Stabilized`, and diagnostic `Mass non-stabilized`
+  entities so downstream integrations such as BodyMiScale can consume them.
+
 ## Measurement and Delivery
 
-1. A changed or repeated weight report starts a 30-second correlation window.
-2. A changed or repeated body-fat report observed within that window completes
-   the measurement. The reports may arrive in either order; an incomplete
-   pending weight is discarded when its dedicated 30-second timer fires.
-3. The component validates values, normalizes weight, preserves the source
+1. Startup and reload restorations (`hass.state != CoreState.running`, initial
+   `None -> numeric`, or `unavailable -> numeric` transitions) are ignored so
+   restored sensor states never queue as new measurements.
+2. A live changed or repeated weight report starts a 30-second correlation window.
+3. A live changed or repeated body-fat report observed within that window
+   completes the measurement. The reports may arrive in either order; an
+   incomplete pending weight is discarded when its dedicated 30-second timer
+   fires.
+4. The component validates values, normalizes weight, preserves the source
    event timestamp and stores the measurement before network I/O.
-4. It creates deterministic weight and body-fat points through the Google
+5. It creates deterministic weight and body-fat points through the Google
    Health collection endpoint.
-5. It reads each named point back and compares its ID, metric value, physical
+6. It reads each named point back and compares its ID, metric value, physical
    timestamp, and UTC offset before marking the point delivered. If a completed
    create operation is followed by a forbidden (`403`) readback, that completed
    operation is used as the delivery confirmation.
-6. A `409`, pending operation, or temporary `404` during verification remains
+7. A `409`, pending operation, or temporary `404` during verification remains
    retryable and never uses the completed-operation fallback. OAuth failures
    move work to `reauth_pending`; successful reauthorization resumes it
    automatically.

@@ -9,6 +9,7 @@ from pathlib import Path
 
 CORE_MODULES = (
     "tests.test_async_delivery",
+    "tests.test_ble_scale",
     "tests.test_domain",
     "tests.test_google_health",
     "tests.test_queue",
