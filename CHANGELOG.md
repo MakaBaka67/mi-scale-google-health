@@ -2,6 +2,13 @@
 
 All notable changes are documented here.
 
+## 0.3.1 - 2026-12-28
+
+- Suppress post-step-off (`mass_removed=True`) echo packets whose RTC timestamp
+  ticks forward a few seconds after an already-published live stabilized reading
+  with identical mass and impedance, resetting `Stabilized` to `off` immediately
+  and preventing a redundant report across 30-second deduplication boundaries.
+
 ## 0.3.0 - 2026-12-27
 
 - Add an optional, isolated passive BLE receiver for Xiaomi Mi Body Composition

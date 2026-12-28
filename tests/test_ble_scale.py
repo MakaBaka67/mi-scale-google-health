@@ -363,3 +363,122 @@ class BleScaleSessionTrackerTests(unittest.TestCase):
         res_unsettled = tracker.process_frame(unsettled_removed)
         self.assertEqual(res_unsettled.decision, "ignored_removed_unsettled")
         self.assertFalse(res_unsettled.stabilized)
+
+    def test_suppresses_step_off_echo_when_rtc_ticks_after_live_publish(self) -> None:
+        tracker = ScaleV2SessionTracker()
+        live = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=512,
+                rtc=(2026, 6, 15, 8, 5, 12),
+                mass_stabilized=True,
+                mass_removed=False,
+                impedance_stabilized=True,
+            )
+        )
+        step_off_ticked = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=512,
+                rtc=(2026, 6, 15, 8, 5, 17),
+                mass_stabilized=True,
+                mass_removed=True,
+                impedance_stabilized=True,
+            )
+        )
+        assert live is not None and step_off_ticked is not None
+
+        res_live = tracker.process_frame(live)
+        self.assertEqual(res_live.decision, "published_live")
+        self.assertTrue(res_live.stabilized)
+
+        res_echo = tracker.process_frame(step_off_ticked)
+        self.assertEqual(res_echo.decision, "suppressed_step_off_echo")
+        self.assertIsNone(res_echo.mass_kg)
+        self.assertIsNone(res_echo.impedance_ohm)
+        self.assertFalse(res_echo.stabilized)
+        self.assertFalse(res_echo.should_auto_reset_stabilized)
+        self.assertEqual(res_echo.persist_rtc_timestamp, (2026, 6, 15, 8, 5, 17))
+
+        # Repeated step-off packet stays suppressed.
+        res_repeat = tracker.process_frame(step_off_ticked)
+        self.assertEqual(res_repeat.decision, "suppressed_duplicate")
+        self.assertFalse(res_repeat.stabilized)
+
+    def test_step_off_echo_does_not_block_impedance_or_later_weigh_in(self) -> None:
+        # 1) Socks weight-only live followed by socks step-off (+5s) is suppressed.
+        socks_tracker = ScaleV2SessionTracker()
+        socks_live = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=0,
+                rtc=(2026, 6, 15, 8, 5, 12),
+                mass_stabilized=True,
+                mass_removed=False,
+                impedance_stabilized=False,
+            )
+        )
+        socks_removed = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=0,
+                rtc=(2026, 6, 15, 8, 5, 17),
+                mass_stabilized=True,
+                mass_removed=True,
+                impedance_stabilized=False,
+            )
+        )
+        assert socks_live is not None and socks_removed is not None
+        socks_tracker.process_frame(socks_live)
+        res_socks = socks_tracker.process_frame(socks_removed)
+        self.assertEqual(res_socks.decision, "suppressed_step_off_echo")
+        self.assertFalse(res_socks.stabilized)
+
+        # 2) Weight-only live followed by barefoot step-off (+5s, WITH impedance) still recovers.
+        barefoot_tracker = ScaleV2SessionTracker()
+        barefoot_removed = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=512,
+                rtc=(2026, 6, 15, 8, 5, 17),
+                mass_stabilized=True,
+                mass_removed=True,
+                impedance_stabilized=True,
+            )
+        )
+        assert barefoot_removed is not None
+        barefoot_tracker.process_frame(socks_live)
+        res_barefoot = barefoot_tracker.process_frame(barefoot_removed)
+        self.assertEqual(res_barefoot.decision, "recovered_session")
+        self.assertEqual(res_barefoot.impedance_ohm, 512)
+        self.assertTrue(res_barefoot.stabilized)
+
+        # 3) Identical weight+impedance the next day (> 60s later) still recovers.
+        next_day_tracker = ScaleV2SessionTracker()
+        live_day1 = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=512,
+                rtc=(2026, 6, 15, 8, 5, 12),
+                mass_stabilized=True,
+                mass_removed=False,
+                impedance_stabilized=True,
+            )
+        )
+        removed_day2 = parse_scale_v2_payload(
+            _build_scale2_payload(
+                mass_kg=76.4,
+                impedance_ohm=512,
+                rtc=(2026, 6, 16, 8, 5, 12),
+                mass_stabilized=True,
+                mass_removed=True,
+                impedance_stabilized=True,
+            )
+        )
+        assert live_day1 is not None and removed_day2 is not None
+        next_day_tracker.process_frame(live_day1)
+        res_day2 = next_day_tracker.process_frame(removed_day2)
+        self.assertEqual(res_day2.decision, "recovered_newer_rtc")
+        self.assertEqual(res_day2.mass_kg, 76.4)
+        self.assertEqual(res_day2.impedance_ohm, 512)
+        self.assertTrue(res_day2.stabilized)

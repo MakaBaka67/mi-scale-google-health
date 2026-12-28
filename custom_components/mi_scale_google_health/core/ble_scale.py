@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
 SERVICE_SCALE2_UUID: Final = "0000181b-0000-1000-8000-00805f9b34fb"
 _SCALE2_PAYLOAD_LENGTH: Final = 13
 _MAX_VALID_IMPEDANCE_OHM: Final = 3000
+_STEP_OFF_ECHO_MAX_SECONDS: Final = 60
 _HEX_MAC_RE: Final = re.compile(r"^[0-9A-F]{12}$")
 
 type ScaleRtcTimestamp = tuple[int, int, int, int, int, int]
@@ -143,18 +145,39 @@ def _classify_frame(frame: ScaleV2Frame) -> str:
     )
 
 
+def _rtc_within_seconds(
+    earlier: ScaleRtcTimestamp,
+    later: ScaleRtcTimestamp,
+    *,
+    max_seconds: int = _STEP_OFF_ECHO_MAX_SECONDS,
+) -> bool:
+    """Return True if later is within [0, max_seconds] after earlier."""
+    if earlier == later:
+        return True
+    try:
+        delta = (datetime(*later) - datetime(*earlier)).total_seconds()
+    except ValueError:
+        return False
+    return 0 <= delta <= max_seconds
+
+
 class ScaleV2SessionTracker:
     """Track Mi Scale 2 weighing sessions to recover missed pre-step-off packets safely.
 
     The scale broadcasts finalized measurements with mass_removed=False only
     briefly before the user steps off, then keeps re-advertising the finalized
-    measurement (with its frozen 7-byte RTC timestamp) with mass_removed=True.
+    measurement (with its 7-byte RTC timestamp) with mass_removed=True.
 
     A mass_removed=True finalized frame is recovered once when mass or impedance
-    has not yet been published for that RTC timestamp and either:
+    has not yet been published for that weighing and either:
     - an active on-scale session was observed at or before that timestamp, or
     - a baseline RTC timestamp was already observed (in memory or restored from
       storage) and the frame carries a strictly newer timestamp.
+
+    If a live stabilized reading was just published and the user steps off within
+    60 seconds with the exact same mass and impedance (even if the scale's RTC
+    ticked forward by a few seconds before step-off), that step-off echo is
+    suppressed immediately so stabilized resets to False without duplicating.
     """
 
     def __init__(self, *, initial_last_rtc: ScaleRtcTimestamp | None = None) -> None:
@@ -162,6 +185,7 @@ class ScaleV2SessionTracker:
         self._last_rtc: ScaleRtcTimestamp | None = initial_last_rtc
         self._published_mass_rtc: ScaleRtcTimestamp | None = initial_last_rtc
         self._published_impedance_rtc: ScaleRtcTimestamp | None = initial_last_rtc
+        self._live_final_reading: tuple[float, int | None, ScaleRtcTimestamp] | None = None
 
     @property
     def last_rtc(self) -> ScaleRtcTimestamp | None:
@@ -177,6 +201,7 @@ class ScaleV2SessionTracker:
 
         if frame.mass_kg <= 0:
             self._session_rtc = None
+            self._live_final_reading = None
             return ScaleV2Update(
                 non_stabilized_mass_kg=0.0,
                 mass_kg=None,
@@ -191,6 +216,7 @@ class ScaleV2SessionTracker:
         if not frame.mass_removed:
             if not frame.mass_stabilized:
                 self._session_rtc = timestamp
+                self._live_final_reading = None
                 return ScaleV2Update(
                     non_stabilized_mass_kg=frame.mass_kg,
                     mass_kg=None,
@@ -205,6 +231,7 @@ class ScaleV2SessionTracker:
             persist_rtc = timestamp if self._last_rtc != timestamp else None
             self._last_rtc = timestamp
             self._published_mass_rtc = timestamp
+            self._live_final_reading = (frame.mass_kg, impedance_value, timestamp)
             if has_impedance:
                 self._published_impedance_rtc = timestamp
                 self._session_rtc = None
@@ -237,6 +264,26 @@ class ScaleV2SessionTracker:
                 has_valid_impedance=False,
             )
 
+        if self._is_live_step_off_echo(frame.mass_kg, impedance_value, timestamp):
+            persist_rtc = timestamp if self._last_rtc != timestamp else None
+            self._last_rtc = timestamp
+            self._published_mass_rtc = timestamp
+            if has_impedance:
+                self._published_impedance_rtc = timestamp
+            self._session_rtc = None
+            self._live_final_reading = None
+            return ScaleV2Update(
+                non_stabilized_mass_kg=frame.mass_kg,
+                mass_kg=None,
+                impedance_ohm=None,
+                stabilized=False,
+                should_auto_reset_stabilized=False,
+                decision="suppressed_step_off_echo",
+                frame_kind=frame_kind,
+                has_valid_impedance=has_impedance,
+                persist_rtc_timestamp=persist_rtc,
+            )
+
         mass_missing = self._published_mass_rtc != timestamp
         impedance_missing = has_impedance and self._published_impedance_rtc != timestamp
         in_active_session = self._session_rtc is not None and timestamp >= self._session_rtc
@@ -250,6 +297,7 @@ class ScaleV2SessionTracker:
             if has_impedance:
                 self._published_impedance_rtc = timestamp
             self._session_rtc = None
+            self._live_final_reading = None
             return ScaleV2Update(
                 non_stabilized_mass_kg=frame.mass_kg,
                 mass_kg=frame.mass_kg,
@@ -285,4 +333,20 @@ class ScaleV2SessionTracker:
             frame_kind=frame_kind,
             has_valid_impedance=has_impedance,
             persist_rtc_timestamp=persist_rtc,
+        )
+
+    def _is_live_step_off_echo(
+        self,
+        mass_kg: float,
+        impedance_ohm: int | None,
+        timestamp: ScaleRtcTimestamp,
+    ) -> bool:
+        """Return True if a removed frame echoes the just-published live reading."""
+        if self._live_final_reading is None:
+            return False
+        live_mass, live_impedance, live_rtc = self._live_final_reading
+        return (
+            live_mass == mass_kg
+            and live_impedance == impedance_ohm
+            and _rtc_within_seconds(live_rtc, timestamp)
         )
