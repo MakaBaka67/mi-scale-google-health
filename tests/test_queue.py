@@ -28,15 +28,26 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(queue.due(now), [])
 
     def test_window_is_symmetric_and_rejections_do_not_extend_it(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            queue = PersistentQueue(Path(temp_dir) / "queue.sqlite3")
-            for seconds, accepted in [(0, True), (-89, False), (89, False), (90, True)]:
-                with self.subTest(seconds=seconds):
-                    item = measurement(
-                        observation_id=str(seconds),
-                        measured_at=MEASURED_AT + timedelta(seconds=seconds),
-                    )
-                    self.assertEqual(queue.enqueue(item), accepted)
+        for sent in (False, True):
+            with self.subTest(sent=sent), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / "queue.sqlite3"
+                first = measurement()
+                queue = PersistentQueue(path)
+                self.assertTrue(queue.enqueue(first))
+                if sent:
+                    now = datetime.now(UTC)
+                    for point in first.points():
+                        queue.mark_sent(point.point_id, now)
+                    queue = PersistentQueue(path)
+                    self.assertEqual(queue.due(now), [])
+
+                for seconds, accepted in [(-89, False), (89, False), (-90, True), (90, True)]:
+                    with self.subTest(seconds=seconds):
+                        item = measurement(
+                            observation_id=str(seconds),
+                            measured_at=MEASURED_AT + timedelta(seconds=seconds),
+                        )
+                        self.assertEqual(queue.enqueue(item), accepted)
 
     def test_same_time_with_different_source_or_values_is_independent(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

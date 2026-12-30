@@ -28,6 +28,8 @@ class CanonicalMeasurement:
     weight_kg: Decimal
     body_fat_pct: Decimal
     fingerprint: str  # Legacy 30-second bucket, for existing queue entries.
+    # When present, index 0 is the capture second persisted by the queue.
+    # All remaining entries are lookup-only; they must never extend the window.
     window_fingerprints: tuple[str, ...] = field(default=(), repr=False)
 
     def points(self) -> tuple[DeliveryPoint, DeliveryPoint]:
